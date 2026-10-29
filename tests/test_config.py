@@ -256,6 +256,7 @@ def test_playback_modes_load_without_optional_mavlink_dependency(source):
         from unittest.mock import patch
         from airship_dashboard.config import Settings
         from airship_dashboard.models import MetadataSummary, TelemetryFrame
+        from airship_dashboard.mavlink_receiver import MavlinkUdpReceiver
         from airship_dashboard.session import DashboardSession
         source = sys.argv[1]
         if source == 'demo':
