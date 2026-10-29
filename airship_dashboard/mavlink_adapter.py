@@ -28,6 +28,7 @@ https://github.com/ArduPilot/pymavlink/blob/master/mavutil.py (Copter mode names
 from __future__ import annotations
 
 import math
+from collections.abc import Collection
 from typing import Any, Protocol
 
 from .models import RoutePoint, TelemetryFrame
@@ -308,13 +309,28 @@ class MavlinkAdapter:
             self._messages["SYS_STATUS_BATTERY"] = _system_battery(message)
         return True
 
+    def reset(self) -> None:
+        """Invalidate cached observations without changing normalisation options."""
+        self._messages.clear()
+
     def snapshot(self, *, timestamp_utc: str, elapsed_s: float = 0.0,
-                 session_id: str = "MAVLINK", sequence: int = 0) -> TelemetryFrame:
-        """Build a detached canonical frame with explicit unknown observations."""
-        heartbeat = self._messages.get("HEARTBEAT", {})
-        gps = self._messages.get("GPS_RAW_INT", {})
-        position = self._messages.get("GLOBAL_POSITION_INT", {})
-        hud = self._messages.get("VFR_HUD", {})
+                 session_id: str = "MAVLINK", sequence: int = 0,
+                 available_message_types: Collection[str] | None = None) -> TelemetryFrame:
+        """Build a detached frame, optionally excluding unavailable observations.
+
+        Filtering precedes ALL priority and derived-value calculations. The
+        caller owns age policy; omitting the filter preserves offline behaviour.
+        SYS_STATUS's battery fallback has the same availability as SYS_STATUS.
+        """
+        messages = self._messages
+        if available_message_types is not None:
+            messages = {kind: value for kind, value in messages.items()
+                        if ("SYS_STATUS" if kind == "SYS_STATUS_BATTERY" else kind)
+                        in available_message_types}
+        heartbeat = messages.get("HEARTBEAT", {})
+        gps = messages.get("GPS_RAW_INT", {})
+        position = messages.get("GLOBAL_POSITION_INT", {})
+        hud = messages.get("VFR_HUD", {})
         navigation = {
             name: _first_known(position.get(name), hud.get(name), gps.get(name))
             for name in ("altitude_msl_m", "relative_altitude_m",
@@ -328,7 +344,7 @@ class MavlinkAdapter:
         navigation["latitude"] = selected_position.get("latitude")
         navigation["longitude"] = selected_position.get("longitude")
         navigation["fix_label"] = gps.get("fix_label", "UNKNOWN")
-        system = self._messages.get("SYS_STATUS", {})
+        system = messages.get("SYS_STATUS", {})
         sensor_healthy = all(
             system.get(f"sensors_{name}_mask") is not None
             and system[f"sensors_{name}_mask"] & MAV_SYS_STATUS_SENSOR_DIFFERENTIAL_PRESSURE
@@ -337,28 +353,28 @@ class MavlinkAdapter:
         if not (self.airspeed_sensor_confirmed and sensor_healthy):
             navigation["airspeed_mps"] = None
         power: dict[str, Any] = {"energy_consumed_wh": None}
-        if "BATTERY_STATUS" in self._messages:
-            power.update(self._messages["BATTERY_STATUS"])
+        if "BATTERY_STATUS" in messages:
+            power.update(messages["BATTERY_STATUS"])
         elif self.battery_id == 0:
-            power.update(self._messages.get("SYS_STATUS_BATTERY", {}))
+            power.update(messages.get("SYS_STATUS_BATTERY", {}))
         voltage, current = power.get("battery_voltage_v"), power.get("battery_current_a")
         if voltage is not None and current is not None:
             power["battery_power_w"] = voltage * current
         frame = TelemetryFrame(
             timestamp_utc=timestamp_utc, elapsed_s=elapsed_s, source="mavlink",
             session_id=session_id, sequence=sequence,
-            state={"connected": "HEARTBEAT" in self._messages,
+            state={"connected": "HEARTBEAT" in messages,
                    "armed": None, "guided": None, "manual_input": None,
                    **heartbeat, "throttle_pct": hud.get("throttle_pct")},
             navigation=navigation,
             attitude={"angular_velocity_dps": [None, None, None],
                       "linear_acceleration_mps2": [None, None, None],
                       "vibration_mps2": [None, None, None], "max_vibration_mps2": None,
-                      **self._messages.get("ATTITUDE", {})},
+                      **messages.get("ATTITUDE", {})},
             power=power,
             system={"diagnostic_ok": None, "diagnostic_warning": None,
                     "diagnostic_error": None, "diagnostic_stale": None, "data_age_ms": None,
-                    **self._messages.get("SYS_STATUS", {})},
+                    **messages.get("SYS_STATUS", {})},
             supervisory={"fault_status": "UNKNOWN", "emergency_status": "UNKNOWN"},
         )
         nav = frame.navigation
