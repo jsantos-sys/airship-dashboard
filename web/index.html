@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#07509B" />
+  <meta name="description" content="AIRSHIP UWV engineering telemetry dashboard" />
+  <title>AIRSHIP Telemetry Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="loading-screen" class="loading-screen" aria-live="polite">
+    <img src="/assets/airship-logo.jpg" alt="AIRSHIP project" />
+    <div class="loading-line"><span></span></div>
+    <p>Initialising telemetry workspace</p>
+  </div>
+
+  <header class="topbar">
+    <a class="brand" href="https://airshipproject.eu/" target="_blank" rel="noreferrer" aria-label="AIRSHIP project website">
+      <img src="/assets/airship-logo.jpg" alt="AIRSHIP - Unmanned WIG Vehicle Transportation" />
+    </a>
+
+    <div class="session-identification">
+      <div class="eyebrow">Engineering telemetry companion</div>
+      <div class="session-line">
+        <strong id="session-label">Synthetic validation session</strong>
+        <span class="separator-dot"></span>
+        <span id="session-id">Loading session</span>
+      </div>
+      <div class="session-line secondary">
+        <span id="source-label">DEMO PLAYBACK</span>
+        <span id="utc-clock">--:--:-- UTC</span>
+        <span id="sample-rate">-- Hz</span>
+      </div>
+    </div>
+
+    <div class="header-status" aria-label="Primary system status">
+      <div class="status-pill" id="header-link-status" data-state="unknown">
+        <span class="status-light"></span>
+        <span><small>DATA LINK</small><strong>CONNECTING</strong></span>
+      </div>
+      <div class="status-pill" id="header-safe-return" data-state="unknown">
+        <span class="status-light"></span>
+        <span><small>SAFE RETURN</small><strong>UNKNOWN</strong></span>
+      </div>
+      <div class="status-pill" id="header-alert-status" data-state="normal">
+        <span class="status-light"></span>
+        <span><small>FLIGHT HEALTH</small><strong>NOMINAL</strong></span>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <button class="button button-quiet" id="playback-button" type="button" aria-label="Pause playback">
+        <span class="button-icon" id="playback-icon">II</span>
+        <span id="playback-label">Pause</span>
+      </button>
+      <button class="button button-quiet" id="customise-button" type="button" aria-controls="settings-drawer" aria-expanded="false">
+        <span class="button-icon">::</span>
+        <span>Customise</span>
+      </button>
+      <button class="button button-primary" id="fullscreen-button" type="button">
+        <span class="button-icon">[]</span>
+        <span>Full screen</span>
+      </button>
+    </div>
+  </header>
+
+  <div id="critical-banner" class="critical-banner" hidden>
+    <div>
+      <span class="critical-label">ATTENTION</span>
+      <strong id="critical-banner-title">Critical telemetry condition</strong>
+      <span id="critical-banner-detail">Review the Safety &amp; Diagnostics view.</span>
+    </div>
+    <button type="button" id="critical-banner-dismiss" aria-label="Dismiss banner">Dismiss</button>
+  </div>
+
+  <nav class="tab-bar" aria-label="Dashboard sections">
+    <button class="tab-button active" data-tab="overview" type="button">Overview</button>
+    <button class="tab-button" data-tab="navigation" type="button">Navigation</button>
+    <button class="tab-button" data-tab="energy" type="button">Energy &amp; Propulsion</button>
+    <button class="tab-button" data-tab="dynamics" type="button">Flight Dynamics</button>
+    <button class="tab-button" data-tab="safety" type="button">
+      Safety &amp; Diagnostics <span id="safety-count" class="tab-count">0</span>
+    </button>
+    <button class="tab-button" data-tab="data" type="button">Data &amp; Export</button>
+
+    <div class="timeline-control" aria-label="Playback timeline">
+      <span id="elapsed-display">00:00.0</span>
+      <input id="playback-slider" type="range" min="0" max="1000" value="0" aria-label="Playback position" />
+      <span id="duration-display">03:00.0</span>
+      <select id="speed-select" aria-label="Playback speed">
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option>
+        <option value="2">2x</option>
+        <option value="4">4x</option>
+        <option value="8">8x</option>
+      </select>
+    </div>
+  </nav>
+
+  <main class="workspace">
+    <section class="tab-panel active" id="tab-overview" data-tab-panel="overview">
+      <div class="status-strip">
+        <div class="strip-item"><span>Flight mode</span><strong id="strip-mode">UNKNOWN</strong></div>
+        <div class="strip-item"><span>Arming state</span><strong id="strip-armed">DISARMED</strong></div>
+        <div class="strip-item"><span>GNSS solution</span><strong id="strip-gps">UNKNOWN</strong></div>
+        <div class="strip-item"><span>Satellites</span><strong id="strip-satellites">--</strong></div>
+        <div class="strip-item"><span>Mission phase</span><strong id="strip-mission">UNKNOWN</strong></div>
+        <div class="strip-item"><span>Data age</span><strong id="strip-data-age">-- ms</strong></div>
+      </div>
+
+      <div class="dashboard-grid" data-layout="overview">
+        <article class="panel panel-map span-2 row-span-2" data-panel-id="overview-route">
+          <div class="panel-header">
+            <div><span class="panel-kicker">Position and mission geometry</span><h2>Flight track</h2></div>
+            <div class="panel-tools"><span class="live-marker">LIVE</span><button class="drag-handle" title="Drag to reorder" type="button">::</button></div>
+          </div>
+          <div class="map-shell">
+            <svg id="overview-map" class="route-map" viewBox="0 0 900 520" role="img" aria-label="Two-dimensional flight trajectory">
+              <defs>
+                <linearGradient id="routeGradient" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#43A9E0" />
+                  <stop offset="1" stop-color="#07509B" />
+                </linearGradient>
+                <filter id="softShadow"><feDropShadow dx="0" dy="3" stdDeviation="5" flood-opacity="0.18" /></filter>
+              </defs>
+              <g class="map-grid" id="overview-map-grid"></g>
+              <path id="overview-route-path" class="route-path" d="" />
+              <path id="overview-route-complete" class="route-path route-complete" d="" />
+              <g id="overview-home-marker" class="map-marker home-marker"><circle r="10"></circle><path d="M-5 3 L-5 -3 L0 -8 L5 -3 L5 3 Z"></path><text x="15" y="5">HOME</text></g>
+              <g id="overview-vehicle-marker" class="map-marker vehicle-marker" filter="url(#softShadow)">
+                <circle r="17"></circle><path d="M0 -12 L7 9 L0 5 L-7 9 Z"></path>
+              </g>
+              <g id="overview-target-marker" class="map-marker target-marker"><circle r="8"></circle><circle r="15"></circle><text x="20" y="5">TARGET</text></g>
+            </svg>
+            <div class="map-overlay top-left">
+              <span>LAT</span><strong id="map-latitude">--</strong>
+              <span>LON</span><strong id="map-longitude">--</strong>
+            </div>
+            <div class="map-overlay bottom-left">
+              <span>Distance home</span><strong id="map-distance-home">-- m</strong>
+            </div>
+            <div class="map-overlay bottom-right map-legend">
+              <span><i class="legend-line completed"></i>Completed</span>
+              <span><i class="legend-line planned"></i>Recorded route</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel" data-panel-id="overview-flight-data">
+          <div class="panel-header">
+            <div><span class="panel-kicker">Primary flight data</span><h2>Vehicle state</h2></div>
+            <button class="drag-handle" title="Drag to reorder" type="button">::</button>
+          </div>
+          <div class="primary-flight-grid">
+            <div class="compass-card">
+              <svg id="heading-compass" viewBox="0 0 180 180" aria-label="Heading compass">
+                <circle cx="90" cy="90" r="76" class="compass-ring"></circle>
+                <g class="compass-ticks" id="compass-ticks"></g>
+                <text x="90" y="24" text-anchor="middle">N</text><text x="156" y="95" text-anchor="middle">E</text>
+                <text x="90" y="166" text-anchor="middle">S</text><text x="24" y="95" text-anchor="middle">W</text>
+                <g id="compass-arrow"><path d="M90 31 L104 103 L90 94 L76 103 Z"></path></g>
+                <circle cx="90" cy="90" r="6"></circle>
+              </svg>
+              <div><span>Heading</span><strong id="heading-value">-- deg</strong></div>
+            </div>
+            <div class="metric-stack">
+              <div class="metric-line"><span>Airspeed</span><strong id="airspeed-value">--</strong><small>m/s</small></div>
+              <div class="metric-line"><span>Groundspeed</span><strong id="groundspeed-value">--</strong><small>m/s</small></div>
+              <div class="metric-line"><span>Relative altitude</span><strong id="altitude-value">--</strong><small>m</small></div>
+              <div class="metric-line"><span>Climb rate</span><strong id="climb-value">--</strong><small>m/s</small></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel" data-panel-id="overview-energy">
+          <div class="panel-header">
+            <div><span class="panel-kicker">Electrical energy</span><h2>Battery state</h2></div>
+            <button class="drag-handle" title="Drag to reorder" type="button">::</button>
+          </div>
+          <div class="energy-summary">
+            <div class="radial-gauge" id="battery-gauge" style="--value: 0">
+              <div class="radial-inner"><strong id="battery-percent">--%</strong><span>State of charge</span></div>
+            </div>
+            <div class="energy-values">
+              <div><span>Voltage</span><strong id="battery-voltage">-- V</strong></div>
+              <div><span>Current</span><strong id="battery-current">-- A</strong></div>
+              <div><span>Power</span><strong id="battery-power">-- W</strong></div>
+              <div><span>Endurance</span><strong id="battery-endurance">-- min</strong></div>
+            </div>
+          </div>
+          <div class="mini-chart-wrap"><svg id="battery-sparkline" class="sparkline" viewBox="0 0 460 80"></svg></div>
+        </article>
+
+        <article class="panel" data-panel-id="overview-attitude">
+          <div class="panel-header">
+            <div><span class="panel-kicker">Attitude solution</span><h2>Artificial horizon</h2></div>
+            <button class="drag-handle" title="Drag to reorder" type="button">::</button>
+          </div>
+          <div class="attitude-layout">
+            <div class="artificial-horizon" id="overview-horizon">
+              <div class="horizon-world" id="overview-horizon-world">
+                <div class="sky-half"></div><div class="ground-half"></div><div class="horizon-line"></div>
+                <div class="pitch-mark mark-a"></div><div class="pitch-mark mark-b"></div><div class="pitch-mark mark-c"></div>
+              </div>
+              <div class="aircraft-symbol"><span></span><i></i><span></span></div>
+              <div class="roll-pointer"></div>
+            </div>
+            <div class="attitude-values">
+              <div><span>Roll</span><strong id="roll-value">-- deg</strong></div>
+              <div><span>Pitch</span><strong id="pitch-value">-- deg</strong></div>
+              <div><span>Yaw</span><strong id="yaw-value">-- deg</strong></div>
+              <div><span>Max vibration</span><strong id="vibration-value">-- m/s2</strong></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel span-2" data-panel-id="overview-trends">
+          <div class="panel-header">
+            <div><span class="panel-kicker">Last 60 seconds</span><h2>Operational trends</h2></div>
+            <div class="chart-legend"><span class="blue">Altitude</span><span class="cyan">Groundspeed</span><span class="amber">Cross-track error</span></div>
+            <button class="drag-handle" title="Drag to reorder" type="button">::</button>
+          </div>
+          <canvas id="overview-trend-chart" class="line-chart" aria-label="Operational telemetry trends"></canvas>
+        </article>
+
+        <article class="panel" data-panel-id="overview-alerts">
+          <div class="panel-header">
+            <div><span class="panel-kicker">Attention queue</span><h2>Active conditions</h2></div>
+            <button class="text-button" data-open-tab="safety" type="button">View all</button>
+            <button class="drag-handle" title="Drag to reorder" type="button">::</button>
+          </div>
+          <div id="active-condition-list" class="condition-list"></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-navigation" data-tab-panel="navigation">
+      <div class="section-heading">
+        <div><span class="eyebrow">Guidance, navigation and control</span><h1>Navigation performance</h1></div>
+        <div class="section-summary"><span>Waypoint distance</span><strong id="nav-waypoint-distance">-- m</strong></div>
+        <div class="section-summary"><span>Cross-track error</span><strong id="nav-cross-track">-- m</strong></div>
+        <div class="section-summary"><span>Altitude error</span><strong id="nav-altitude-error">-- m</strong></div>
+      </div>
+      <div class="dashboard-grid wide-grid" data-layout="navigation">
+        <article class="panel span-2 row-span-2" data-panel-id="navigation-map">
+          <div class="panel-header"><div><span class="panel-kicker">Mission geometry</span><h2>2D track and guidance state</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div class="map-shell navigation-map-shell">
+            <svg id="navigation-map" class="route-map" viewBox="0 0 1000 620" role="img" aria-label="Navigation trajectory">
+              <g class="map-grid" id="navigation-map-grid"></g>
+              <path id="navigation-route-path" class="route-path" d=""></path>
+              <path id="navigation-route-complete" class="route-path route-complete" d=""></path>
+              <g id="navigation-home-marker" class="map-marker home-marker"><circle r="10"></circle><path d="M-5 3 L-5 -3 L0 -8 L5 -3 L5 3 Z"></path><text x="15" y="5">HOME</text></g>
+              <g id="navigation-vehicle-marker" class="map-marker vehicle-marker"><circle r="17"></circle><path d="M0 -12 L7 9 L0 5 L-7 9 Z"></path></g>
+              <g id="navigation-target-marker" class="map-marker target-marker"><circle r="8"></circle><circle r="15"></circle><text x="20" y="5">TARGET</text></g>
+            </svg>
+          </div>
+        </article>
+
+        <article class="panel" data-panel-id="navigation-3d">
+          <div class="panel-header"><div><span class="panel-kicker">Spatial profile</span><h2>3D trajectory</h2></div><button class="drag-handle" type="button">::</button></div>
+          <canvas id="trajectory-3d" class="trajectory-canvas" aria-label="Three-dimensional trajectory"></canvas>
+          <div class="axis-caption"><span>Local East</span><span>Local North</span><span>Altitude</span></div>
+        </article>
+
+        <article class="panel" data-panel-id="navigation-wind">
+          <div class="panel-header"><div><span class="panel-kicker">Estimated environment</span><h2>Wind vector</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div class="wind-layout">
+            <svg id="wind-dial" viewBox="0 0 220 220" aria-label="Wind direction dial">
+              <circle cx="110" cy="110" r="88" class="wind-ring"></circle>
+              <line x1="110" y1="18" x2="110" y2="202" class="wind-axis"></line>
+              <line x1="18" y1="110" x2="202" y2="110" class="wind-axis"></line>
+              <g id="wind-arrow"><path d="M110 30 L126 86 L116 82 L116 176 L104 176 L104 82 L94 86 Z"></path></g>
+              <text x="110" y="15" text-anchor="middle">N</text>
+            </svg>
+            <div class="wind-values"><strong id="wind-speed">-- m/s</strong><span id="wind-direction">-- deg</span><small>Estimated wind vector</small></div>
+          </div>
+        </article>
+
+        <article class="panel span-2" data-panel-id="navigation-errors">
+          <div class="panel-header"><div><span class="panel-kicker">Guidance tracking</span><h2>Error history</h2></div><div class="chart-legend"><span class="blue">Cross-track</span><span class="cyan">Altitude</span><span class="amber">Airspeed</span></div><button class="drag-handle" type="button">::</button></div>
+          <canvas id="navigation-error-chart" class="line-chart" aria-label="Guidance error history"></canvas>
+        </article>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-energy" data-tab-panel="energy">
+      <div class="section-heading">
+        <div><span class="eyebrow">Energy system and propulsion health</span><h1>Energy &amp; propulsion</h1></div>
+        <div class="section-summary"><span>Consumed energy</span><strong id="energy-consumed">-- Wh</strong></div>
+        <div class="section-summary"><span>Return margin</span><strong id="return-margin">--%</strong></div>
+        <div class="section-summary"><span>Maximum ESC temp</span><strong id="maximum-esc-temp">-- deg C</strong></div>
+      </div>
+      <div class="dashboard-grid wide-grid" data-layout="energy">
+        <article class="panel span-2" data-panel-id="energy-history">
+          <div class="panel-header"><div><span class="panel-kicker">Electrical demand</span><h2>Battery and power history</h2></div><div class="chart-legend"><span class="blue">State of charge</span><span class="cyan">Voltage</span><span class="amber">Power</span></div><button class="drag-handle" type="button">::</button></div>
+          <canvas id="energy-history-chart" class="line-chart tall-chart" aria-label="Battery and electrical power history"></canvas>
+        </article>
+
+        <article class="panel" data-panel-id="energy-estimate">
+          <div class="panel-header"><div><span class="panel-kicker">Mission energy model</span><h2>Endurance estimate</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div class="estimate-hero"><strong id="estimate-endurance">--</strong><span>minutes remaining</span></div>
+          <div class="estimate-grid">
+            <div><span>Estimated range</span><strong id="estimate-range">-- km</strong></div>
+            <div><span>Distance home</span><strong id="estimate-home">-- km</strong></div>
+            <div><span>Safe return</span><strong id="estimate-safe-return">UNKNOWN</strong></div>
+            <div><span>Battery temperature</span><strong id="estimate-battery-temp">-- deg C</strong></div>
+          </div>
+          <p class="engineering-note">Estimate derived from nominal energy capacity and recent mean electrical power. It is not a certified range prediction.</p>
+        </article>
+
+        <article class="panel span-3" data-panel-id="energy-esc">
+          <div class="panel-header"><div><span class="panel-kicker">Individual propulsion channels</span><h2>ESC telemetry</h2></div><div class="panel-tools"><span id="rpm-spread-badge" class="value-badge">RPM spread --%</span><button class="drag-handle" type="button">::</button></div></div>
+          <div id="esc-grid" class="esc-grid"></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-dynamics" data-tab-panel="dynamics">
+      <div class="section-heading">
+        <div><span class="eyebrow">Attitude, inertial and structural response</span><h1>Flight dynamics</h1></div>
+        <div class="section-summary"><span>Roll</span><strong id="dynamics-roll">-- deg</strong></div>
+        <div class="section-summary"><span>Pitch</span><strong id="dynamics-pitch">-- deg</strong></div>
+        <div class="section-summary"><span>Yaw</span><strong id="dynamics-yaw">-- deg</strong></div>
+      </div>
+      <div class="dashboard-grid wide-grid" data-layout="dynamics">
+        <article class="panel" data-panel-id="dynamics-horizon">
+          <div class="panel-header"><div><span class="panel-kicker">Vehicle attitude</span><h2>Artificial horizon</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div class="large-horizon artificial-horizon" id="dynamics-horizon">
+            <div class="horizon-world" id="dynamics-horizon-world"><div class="sky-half"></div><div class="ground-half"></div><div class="horizon-line"></div><div class="pitch-mark mark-a"></div><div class="pitch-mark mark-b"></div><div class="pitch-mark mark-c"></div></div>
+            <div class="aircraft-symbol"><span></span><i></i><span></span></div><div class="roll-pointer"></div>
+          </div>
+        </article>
+        <article class="panel span-2" data-panel-id="dynamics-attitude-history">
+          <div class="panel-header"><div><span class="panel-kicker">Attitude solution</span><h2>Euler angle history</h2></div><div class="chart-legend"><span class="blue">Roll</span><span class="cyan">Pitch</span><span class="amber">Yaw</span></div><button class="drag-handle" type="button">::</button></div>
+          <canvas id="attitude-history-chart" class="line-chart tall-chart" aria-label="Attitude angle history"></canvas>
+        </article>
+        <article class="panel span-2" data-panel-id="dynamics-inertial">
+          <div class="panel-header"><div><span class="panel-kicker">IMU and vehicle response</span><h2>Acceleration and vibration</h2></div><div class="chart-legend"><span class="blue">Acceleration X</span><span class="cyan">Acceleration Y</span><span class="amber">Vibration max</span></div><button class="drag-handle" type="button">::</button></div>
+          <canvas id="inertial-history-chart" class="line-chart" aria-label="Acceleration and vibration history"></canvas>
+        </article>
+        <article class="panel" data-panel-id="dynamics-vectors">
+          <div class="panel-header"><div><span class="panel-kicker">Instantaneous vectors</span><h2>Inertial values</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div class="vector-table">
+            <div class="vector-header"><span>Axis</span><span>Angular rate</span><span>Acceleration</span></div>
+            <div><strong>X</strong><span id="angular-x">-- deg/s</span><span id="accel-x">-- m/s2</span></div>
+            <div><strong>Y</strong><span id="angular-y">-- deg/s</span><span id="accel-y">-- m/s2</span></div>
+            <div><strong>Z</strong><span id="angular-z">-- deg/s</span><span id="accel-z">-- m/s2</span></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-safety" data-tab-panel="safety">
+      <div class="section-heading">
+        <div><span class="eyebrow">Supervisory monitoring and post-test review</span><h1>Safety &amp; diagnostics</h1></div>
+        <div class="section-summary critical-summary"><span>Critical incidents</span><strong id="critical-incident-count">0</strong></div>
+        <div class="section-summary warning-summary"><span>Warnings</span><strong id="warning-incident-count">0</strong></div>
+        <div class="section-summary"><span>Active faults</span><strong id="active-fault-count">0</strong></div>
+      </div>
+      <div class="dashboard-grid wide-grid" data-layout="safety">
+        <article class="panel span-2 row-span-2" data-panel-id="safety-incidents">
+          <div class="panel-header"><div><span class="panel-kicker">Threshold and supervisory events</span><h2>Incident timeline</h2></div><div class="filter-group"><button type="button" class="filter-button active" data-incident-filter="all">All</button><button type="button" class="filter-button" data-incident-filter="critical">Critical</button><button type="button" class="filter-button" data-incident-filter="warning">Warnings</button></div><button class="drag-handle" type="button">::</button></div>
+          <div id="incident-table" class="incident-table"></div>
+        </article>
+        <article class="panel" data-panel-id="safety-supervisory">
+          <div class="panel-header"><div><span class="panel-kicker">Supervisory system</span><h2>Operational status</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div class="status-matrix">
+            <div><span>Mission</span><strong id="supervisory-mission">UNKNOWN</strong></div>
+            <div><span>Power</span><strong id="supervisory-power">UNKNOWN</strong></div>
+            <div><span>Energy</span><strong id="supervisory-energy">UNKNOWN</strong></div>
+            <div><span>Fault state</span><strong id="supervisory-fault">UNKNOWN</strong></div>
+            <div><span>Emergency</span><strong id="supervisory-emergency">UNKNOWN</strong></div>
+            <div><span>Safe return</span><strong id="supervisory-safe-return">UNKNOWN</strong></div>
+          </div>
+        </article>
+        <article class="panel" data-panel-id="safety-sensors">
+          <div class="panel-header"><div><span class="panel-kicker">Autopilot health</span><h2>Sensor readiness</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div id="sensor-grid" class="sensor-grid"></div>
+        </article>
+        <article class="panel" data-panel-id="safety-link">
+          <div class="panel-header"><div><span class="panel-kicker">Ground link</span><h2>Communications</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div class="communications-hero"><strong id="communication-drop">--%</strong><span>Packet drop</span></div>
+          <div class="communications-grid"><div><span>Communication errors</span><strong id="communication-errors">--</strong></div><div><span>Autopilot load</span><strong id="autopilot-load">--%</strong></div><div><span>Diagnostic warnings</span><strong id="diagnostic-warnings">--</strong></div><div><span>Diagnostic errors</span><strong id="diagnostic-errors">--</strong></div></div>
+        </article>
+        <article class="panel span-2" data-panel-id="safety-active-faults">
+          <div class="panel-header"><div><span class="panel-kicker">Current conditions</span><h2>Active fault register</h2></div><button class="drag-handle" type="button">::</button></div>
+          <div id="fault-register" class="fault-register"></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="tab-panel" id="tab-data" data-tab-panel="data">
+      <div class="section-heading">
+        <div><span class="eyebrow">Provenance, extraction and engineering outputs</span><h1>Data &amp; export</h1></div>
+        <div class="section-summary"><span>Declared topics</span><strong id="metadata-topic-count">--</strong></div>
+        <div class="section-summary"><span>Active topics</span><strong id="metadata-active-count">--</strong></div>
+        <div class="section-summary"><span>Messages</span><strong id="metadata-message-count">--</strong></div>
+      </div>
+      <div class="data-layout">
+        <article class="panel export-panel">
+          <div class="panel-header"><div><span class="panel-kicker">Engineering deliverables</span><h2>Export session</h2></div></div>
+          <p>Exports use the canonical dashboard schema so downstream analysis remains independent of ROS and MAVLink message layouts.</p>
+          <div class="export-actions">
+            <a class="export-card" href="/api/export/csv" download><span class="export-format">CSV</span><div><strong>Analysis dataset</strong><small>Flattened time-series values for Excel, Python, MATLAB or R.</small></div><span class="export-arrow">Download</span></a>
+            <a class="export-card" href="/api/export/json" download><span class="export-format">JSON</span><div><strong>Canonical session</strong><small>Nested telemetry frames, incidents, metadata and summary metrics.</small></div><span class="export-arrow">Download</span></a>
+            <a class="export-card report" href="/api/report/pdf" download><span class="export-format">PDF</span><div><strong>Flight-test report</strong><small>Branded summary, trends, incidents, results and calculation notes.</small></div><span class="export-arrow">Generate</span></a>
+          </div>
+          <div class="data-notice" id="data-disclaimer">Loading data provenance notice.</div>
+        </article>
+
+        <article class="panel metadata-panel">
+          <div class="panel-header"><div><span class="panel-kicker">ROS 2 bag inventory</span><h2>Recorded data source</h2></div><span id="metadata-storage-badge" class="value-badge">UNKNOWN</span></div>
+          <div class="metadata-grid">
+            <div><span>Duration</span><strong id="metadata-duration">--</strong></div>
+            <div><span>Start UTC</span><strong id="metadata-start">--</strong></div>
+            <div><span>Metadata version</span><strong id="metadata-version">--</strong></div>
+            <div><span>Inactive topics</span><strong id="metadata-inactive-count">--</strong></div>
+          </div>
+          <p id="metadata-warning" class="engineering-note"></p>
+        </article>
+
+        <article class="panel topics-panel">
+          <div class="panel-header"><div><span class="panel-kicker">Topic availability and rate</span><h2>Active ROS topics</h2></div><div class="topic-search"><input id="topic-search" type="search" placeholder="Filter topic or message type" aria-label="Filter topics" /><label><input id="show-inactive-topics" type="checkbox" /> Show inactive</label></div></div>
+          <div class="topic-table-header"><span>Topic</span><span>Message type</span><span>Messages</span><span>Mean rate</span><span>Status</span></div>
+          <div id="topic-table" class="topic-table"></div>
+        </article>
+
+        <article class="panel thresholds-panel">
+          <div class="panel-header"><div><span class="panel-kicker">Engineering defaults</span><h2>Alert thresholds</h2></div><span class="value-badge warning">Review before flight</span></div>
+          <div id="threshold-table" class="threshold-table"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-brand"><strong>Trisolaris Advanced Technologies, Lda.</strong><span>© <span id="footer-year">2026</span> - AIRSHIP engineering telemetry workspace</span></div>
+    <div class="footer-note">Read-only companion to Mission Planner. Not an approved flight-control interface.</div>
+    <div class="funding-logos" aria-label="Funding logo placeholders">
+      <div>Funding logo 1</div><div>Funding logo 2</div><div>Funding logo 3</div>
+    </div>
+  </footer>
+
+  <aside id="settings-drawer" class="settings-drawer" aria-hidden="true">
+    <div class="drawer-header"><div><span class="eyebrow">Display configuration</span><h2>Customise workspace</h2></div><button id="settings-close" type="button" aria-label="Close settings">Close</button></div>
+    <div class="drawer-section">
+      <h3>Visible panels</h3>
+      <p>Panel visibility and order are stored locally in this browser.</p>
+      <div id="panel-visibility-list" class="visibility-list"></div>
+    </div>
+    <div class="drawer-section">
+      <h3>Large-screen options</h3>
+      <label class="toggle-row"><span><strong>Dense layout</strong><small>Fit more panels on engineering displays.</small></span><input id="dense-layout-toggle" type="checkbox" /></label>
+      <label class="toggle-row"><span><strong>High contrast</strong><small>Increase status colour and border contrast.</small></span><input id="high-contrast-toggle" type="checkbox" /></label>
+      <label class="toggle-row"><span><strong>Loop playback</strong><small>Restart the recorded session at the end.</small></span><input id="loop-playback-toggle" type="checkbox" checked /></label>
+    </div>
+    <div class="drawer-actions"><button id="reset-layout-button" class="button button-quiet" type="button">Reset layout</button><button id="save-layout-button" class="button button-primary" type="button">Apply</button></div>
+  </aside>
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

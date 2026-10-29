@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "airship-telemetry-dashboard"
+version = "0.1.0"
+description = "Read-only AIRSHIP engineering telemetry dashboard for RosBag playback and future live UAV data."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "pydantic>=2.7,<3",
+  "PyYAML>=6,<7",
+  "reportlab>=4.2,<5",
+  "rosbags>=0.10,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
+
+[project.scripts]
+airship-dashboard = "airship_dashboard.main:run"
+
+[tool.setuptools]
+packages = ["airship_dashboard"]

@@ -1,0 +1,82 @@
+# AIRSHIP Telemetry Dashboard - Git ignore rules
+
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# IDE / editor files
+.vscode/
+.idea/
+.vs/
+*.code-workspace
+*.swp
+*.swo
+*~
+
+# OS-generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Runtime logs and temporary files
+*.log
+*.tmp
+*.temp
+.cache/
+tmp/
+temp/
+
+# ROS / ArduPilot flight data - keep local, never commit by default
+flight_data/*
+!flight_data/README.md
+*.db3
+*.mcap
+*.bag
+*.ulg
+*.tlog
+*.BIN
+*.bin
+*.sqlite
+*.sqlite3
+rosbag2_*/
+
+# Generated exports / reports
+output/*
+!output/.gitkeep
+*.generated.pdf
+
+# Build / packaging artefacts
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Test artefacts
+.pytest_cache/
+coverage.xml
+junit.xml
+
+# Funding / partner logo files can be added deliberately under web/assets/funding/.
+# Do not place confidential originals or raw design source files in the repository.

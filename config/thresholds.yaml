@@ -1,0 +1,102 @@
+# Operational thresholds are project defaults, not certified flight limits.
+# They must be reviewed against the final vehicle, autopilot configuration and test plan.
+rules:
+  - id: gps_satellites_low
+    path: navigation.satellites
+    subsystem: Navigation
+    title: Low GNSS satellite count
+    comparison: below
+    warning: 8
+    critical: 5
+    unit: satellites
+    recommendation: Verify antenna visibility, GNSS health and navigation solution before continuing the test.
+
+  - id: gps_fix_degraded
+    path: navigation.fix_type
+    subsystem: Navigation
+    title: GNSS fix degraded
+    comparison: below
+    warning: 3
+    critical: 2
+    unit: fix type
+    recommendation: Confirm the vehicle remains within the approved test envelope and cross-check position sources.
+
+  - id: cross_track_error_high
+    path: navigation.cross_track_error_m
+    subsystem: Guidance
+    title: Cross-track error above limit
+    comparison: absolute_above
+    warning: 20
+    critical: 50
+    unit: m
+    recommendation: Review guidance demand, wind estimate, actuator authority and waypoint geometry.
+
+  - id: battery_remaining_low
+    path: power.battery_remaining_pct
+    subsystem: Energy
+    title: Low battery state of charge
+    comparison: below
+    warning: 30
+    critical: 20
+    unit: "%"
+    recommendation: Compare remaining energy with return requirement and prepare recovery action.
+
+  - id: battery_voltage_low
+    path: power.battery_voltage_v
+    subsystem: Energy
+    title: Battery voltage below limit
+    comparison: below
+    warning: 22.5
+    critical: 21.5
+    unit: V
+    recommendation: Inspect voltage sag, pack balance, current demand and configured failsafe thresholds.
+
+  - id: esc_temperature_high
+    path: propulsion.maximum_temperature_c
+    subsystem: Propulsion
+    title: ESC temperature above limit
+    comparison: above
+    warning: 70
+    critical: 85
+    unit: deg C
+    recommendation: Reduce propulsion demand where safe and inspect cooling, load balance and ESC telemetry.
+
+  - id: rpm_spread_high
+    path: propulsion.rpm_spread_pct
+    subsystem: Propulsion
+    title: ESC rotational speed imbalance
+    comparison: above
+    warning: 12
+    critical: 25
+    unit: "%"
+    recommendation: Compare command, current and RPM for each propulsion channel and inspect the affected unit.
+
+  - id: vibration_high
+    path: attitude.max_vibration_mps2
+    subsystem: Vehicle health
+    title: Vibration above engineering limit
+    comparison: above
+    warning: 15
+    critical: 25
+    unit: m/s^2
+    recommendation: Inspect propulsion balance, mounts and structural response; correlate with IMU clipping and RPM.
+
+  - id: communication_drop_high
+    path: system.communication_drop_pct
+    subsystem: Communications
+    title: Telemetry packet drop above limit
+    comparison: above
+    warning: 2
+    critical: 5
+    unit: "%"
+    recommendation: Check radio link margin, antenna orientation, bandwidth allocation and interference.
+
+  - id: safe_return_unavailable
+    path: power.safe_return_available
+    subsystem: Safety
+    title: Safe return unavailable
+    comparison: is_false
+    warning: true
+    critical: false
+    unit: ""
+    recommendation: Review energy margin, wind, distance to home and active faults; prepare contingency recovery.
