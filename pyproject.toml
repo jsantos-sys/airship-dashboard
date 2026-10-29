@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9"]
+mavlink = ["pymavlink>=2.4,<3"]
 
 [project.scripts]
 airship-dashboard = "airship_dashboard.main:run"

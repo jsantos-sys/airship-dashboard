@@ -58,6 +58,11 @@ class DashboardSession:
 
     @classmethod
     def load(cls, settings: Settings) -> "DashboardSession":
+        if settings.source not in {"demo", "rosbag"}:
+            raise ValueError(
+                "DashboardSession.load supports demo and rosbag playback only. "
+                "MAVLink configuration is supported, but live acquisition is not implemented yet."
+            )
         rules = load_rules(settings.thresholds_path)
         warnings: list[str] = []
         if settings.source == "rosbag":
