@@ -272,7 +272,12 @@ Reception starts only in the FastAPI lifespan and never transmits MAVLink data.
 `playback: null` and adds live validity, alarms and metrics. No fallback to demo
 occurs on errors. Playback and export endpoints return 409 in live mode.
 
-This stage covers the backend; the browser UI is unchanged. See
+The browser selects live behavior from backend capabilities. A LIVE status strip
+separates backend, UDP receiver, aircraft/HEARTBEAT and WebSocket availability.
+Playback controls and unavailable exports are disabled in live mode; missing
+measurements display N/A and historical data stays bounded. Live window metrics
+are available in Data & Export. Initial waiting or loss never starts demo data.
+See
 [real-time integration](docs/REAL_TIME_INTEGRATION.md) for endpoint contracts,
 resource ownership, retention, slow-client handling and current limitations.
 

@@ -23,12 +23,12 @@
     <div class="session-identification">
       <div class="eyebrow">Engineering telemetry companion</div>
       <div class="session-line">
-        <strong id="session-label">Synthetic validation session</strong>
+        <strong id="session-label">Loading telemetry source</strong>
         <span class="separator-dot"></span>
         <span id="session-id">Loading session</span>
       </div>
       <div class="session-line secondary">
-        <span id="source-label">DEMO PLAYBACK</span>
+        <span id="source-label">CONNECTING</span>
         <span id="utc-clock">--:--:-- UTC</span>
         <span id="sample-rate">-- Hz</span>
       </div>
@@ -97,6 +97,16 @@
       </select>
     </div>
   </nav>
+
+  <section id="live-status-bar" class="live-status-bar" aria-label="Live telemetry availability" hidden>
+    <span class="live-badge">LIVE</span>
+    <div class="status-pill" id="live-backend-status" data-state="unknown"><span class="status-light"></span><span><small>BACKEND</small><strong>CHECKING</strong></span></div>
+    <div class="status-pill" id="live-udp-status" data-state="unknown"><span class="status-light"></span><span><small>UDP RECEIVER</small><strong>UNKNOWN</strong></span></div>
+    <div class="status-pill" id="live-aircraft-status" data-state="unknown"><span class="status-light"></span><span><small>AIRCRAFT / HEARTBEAT</small><strong>WAITING</strong></span></div>
+    <div class="status-pill" id="live-websocket-status" data-state="unknown"><span class="status-light"></span><span><small>WEBSOCKET</small><strong>CONNECTING</strong></span></div>
+    <span class="heartbeat-age">HEARTBEAT age <strong id="live-heartbeat-age">N/A</strong></span>
+    <p id="live-status-detail" role="status">Waiting for telemetry.</p>
+  </section>
 
   <main class="workspace">
     <section class="tab-panel active" id="tab-overview" data-tab-panel="overview">
@@ -398,6 +408,12 @@
         <div class="section-summary"><span>Messages</span><strong id="metadata-message-count">--</strong></div>
       </div>
       <div class="data-layout">
+        <article class="panel live-metrics-panel" id="live-metrics-panel" hidden>
+          <div class="panel-header"><div><span class="panel-kicker">Retained publication window</span><h2>Live metrics</h2></div></div>
+          <div class="live-counts"><span>Frames retained <strong id="live-retained-count">N/A</strong></span><span>Frames published since start <strong id="live-published-count">N/A</strong></span><span>Messages received since start <strong id="live-received-count">N/A</strong></span><span>Window <strong id="live-window-range">N/A</strong></span></div>
+          <p class="engineering-note">Statistics use retained published frames, excluding unavailable values. Counters since start include earlier windows and confirmed restarts.</p>
+          <table class="live-metric-table"><thead><tr><th scope="col">Metric</th><th scope="col">Minimum</th><th scope="col">Mean</th><th scope="col">Maximum</th><th scope="col">Valid samples</th></tr></thead><tbody id="live-metric-table"></tbody></table>
+        </article>
         <article class="panel export-panel">
           <div class="panel-header"><div><span class="panel-kicker">Engineering deliverables</span><h2>Export session</h2></div></div>
           <p>Exports use the canonical dashboard schema so downstream analysis remains independent of ROS and MAVLink message layouts.</p>

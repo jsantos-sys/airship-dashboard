@@ -223,6 +223,31 @@ def test_live_api_waiting_capabilities_and_inert_construction():
     asyncio.run(scenario())
 
 
+def test_websocket_route_metadata_is_retained_segmented_bounded_and_detached():
+    async def scenario():
+        app, clock, _ = application(mavlink_route_limit=2)
+        async with app.router.lifespan_context(app):
+            runtime = app.state.runtime
+            metadata = runtime.envelope(runtime.session.snapshot())["live"]["route"]
+            assert metadata == {"retained_count": 0, "limit": 2, "latest": None}
+            await push(app, clock, "HEARTBEAT")
+            for index in range(3):
+                await push(app, clock, "GLOBAL_POSITION_INT", lat=index * 10000000)
+                await tick(app, clock)
+            metadata = runtime.envelope(runtime.session.snapshot())["live"]["route"]
+            assert metadata["retained_count"] == metadata["limit"] == 2
+            assert metadata["latest"]["latitude"] == 2
+            assert metadata["latest"]["segment"] == runtime.session.trajectory()[-1].segment
+            elapsed = metadata["latest"]["elapsed_s"]
+            metadata["latest"]["latitude"] = 999
+            await tick(app, clock)
+            unchanged = runtime.envelope(runtime.session.snapshot())["live"]["route"]
+            assert unchanged["latest"]["latitude"] == 2 and unchanged["latest"]["elapsed_s"] == elapsed
+            runtime.session.close()
+            assert runtime.session.trajectory_tail()[0] == 2
+    asyncio.run(scenario())
+
+
 def test_retained_api_snapshot_incidents_and_acknowledgments():
     async def scenario():
         app, clock, _ = application(mavlink_history_limit=2, mavlink_route_limit=2)

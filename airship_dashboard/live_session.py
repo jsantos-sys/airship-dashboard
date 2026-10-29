@@ -388,6 +388,12 @@ class LiveMavlinkSession:
         return tuple(TrajectorySample(item.segment, item.point.model_copy(deep=True))
                      for item in self._trajectory)
 
+    def trajectory_tail(self) -> tuple[int, TrajectorySample | None]:
+        """Retained count/latest point for WS deltas, without copying the route."""
+        last = self._trajectory[-1] if self._trajectory else None
+        return len(self._trajectory), (TrajectorySample(last.segment, last.point.model_copy(deep=True))
+                                      if last is not None else None)
+
     def incidents(self, *, active_only: bool = False) -> tuple[IncidentRecord, ...]:
         self._current(self._now())
         return self._incidents.incidents(active_only=active_only)

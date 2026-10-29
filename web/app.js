@@ -36,6 +36,22 @@ const state = {
   dismissedCriticalKey: null,
   renderQueued: false,
   mapProjection: new Map(),
+  liveMode: false,
+  live: null,
+  health: null,
+  backendReachable: false,
+  streamStatus: 'connecting',
+  lastTelemetryAt: null,
+  lastStatusAt: null,
+  liveRevision: 0,
+  socketGeneration: 0,
+  pingTimer: null,
+  reconnectTimer: null,
+  refreshTimer: null,
+  startupTimer: null,
+  watchdogTimer: null,
+  refreshing: false,
+  stopped: false,
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -46,14 +62,18 @@ function setText(id, value) {
   if (element) element.textContent = value;
 }
 
-function number(value, decimals = 1, fallback = '--') {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric.toFixed(decimals) : fallback;
+function numeric(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function integer(value, fallback = '--') {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? Math.round(numeric).toLocaleString('en-GB') : fallback;
+function number(value, decimals = 1, fallback = state.liveMode ? 'N/A' : '--') {
+  const valueNumber = numeric(value);
+  return valueNumber !== null ? valueNumber.toFixed(decimals) : fallback;
+}
+
+function integer(value, fallback = state.liveMode ? 'N/A' : '--') {
+  const valueNumber = numeric(value);
+  return valueNumber !== null ? Math.round(valueNumber).toLocaleString('en-GB') : fallback;
 }
 
 function clamp(value, minimum, maximum) {
@@ -61,6 +81,7 @@ function clamp(value, minimum, maximum) {
 }
 
 function formatTime(seconds) {
+  if (numeric(seconds) === null) return state.liveMode ? 'N/A' : '--';
   const safe = Math.max(0, Number(seconds) || 0);
   const minutes = Math.floor(safe / 60);
   const remainder = safe - minutes * 60;
@@ -110,15 +131,232 @@ function showToast(message, severity = 'normal', timeout = 3500) {
 }
 
 async function api(path, options = {}) {
+  const { allow404 = false, ...fetchOptions } = options;
   const response = await fetch(path, {
+    signal: AbortSignal.timeout(5000),
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
+    ...fetchOptions,
   });
+  if (allow404 && response.status === 404) return null;
   if (!response.ok) {
     const detail = await response.text();
     throw new Error(`${response.status} ${response.statusText}: ${detail}`);
   }
   return response.json();
+}
+
+function configureCapabilities(config) {
+  state.config = config;
+  state.liveMode = config.capabilities?.live === true;
+  document.body.classList.toggle('live-mode', state.liveMode);
+  $('#live-status-bar').hidden = !state.liveMode;
+  $('#live-metrics-panel').hidden = !state.liveMode;
+  const playbackDisabled = state.liveMode || config.capabilities?.playback === false;
+  ['playback-button', 'playback-slider', 'speed-select', 'loop-playback-toggle'].forEach(id => {
+    const control = document.getElementById(id);
+    if (control) control.disabled = playbackDisabled;
+  });
+  $('#playback-button').hidden = playbackDisabled;
+  $('.timeline-control').hidden = playbackDisabled;
+  $('#loop-playback-toggle').closest('label').hidden = playbackDisabled;
+  const capabilities = { '/api/export/csv': 'csv_export', '/api/export/json': 'json_export', '/api/report/pdf': 'pdf_report' };
+  $$('.export-card').forEach(link => {
+    if (!link.dataset.exportHref) link.dataset.exportHref = link.getAttribute('href');
+    const enabled = !state.localMode && config.capabilities?.[capabilities[link.dataset.exportHref]] !== false;
+    link.setAttribute('aria-disabled', String(!enabled));
+    link.tabIndex = enabled ? 0 : -1;
+    if (enabled) link.setAttribute('href', link.dataset.exportHref);
+    else link.removeAttribute('href');
+  });
+  if (state.liveMode) {
+    state.playback = null;
+    setText('source-label', `${String(config.source || 'TELEMETRY').toUpperCase()} LIVE`);
+    setText('data-disclaimer', 'Live monitoring. Unavailable measurements are N/A. Live exports are not available.');
+  }
+}
+
+function emptyFrame() {
+  return { elapsed_s: null, state: {}, navigation: {}, attitude: {}, power: {}, propulsion: {}, system: {}, supervisory: {} };
+}
+
+function retainedHistory(frames, live, current = null) {
+  const count = numeric(live?.counters?.frames_retained);
+  if (count !== null && count <= 0) return [];
+  const limit = Math.min(240, count === null ? 240 : Math.max(0, count));
+  const epoch = live?.session_id;
+  const known = frames.filter(frame => frame && frame.session_id === epoch
+    && Number.isInteger(frame.sequence) && frame.sequence >= 0 && numeric(frame.elapsed_s) !== null);
+  const lastSequence = Math.max(-1, numeric(current?.sequence) ?? -1, ...known.map(frame => frame.sequence));
+  const bySequence = new Map();
+  known.forEach(frame => {
+    if (frame.sequence > lastSequence - limit) bySequence.set(frame.sequence, frame);
+  });
+  return [...bySequence.values()].sort((a, b) => a.sequence - b.sequence).slice(-limit);
+}
+
+function mergeLiveRoute(points, metadata = state.live?.route) {
+  const capacity = Number.isInteger(metadata?.limit) ? clamp(metadata.limit, 1, 10000) : 10000;
+  const retained = Number.isInteger(metadata?.retained_count) ? clamp(metadata.retained_count, 0, capacity) : capacity;
+  if (retained === 0) return [];
+  const unique = new Map();
+  points.forEach(point => {
+    if (!validCoordinates(point) || numeric(point.altitude_m) === null || numeric(point.elapsed_s) === null) return;
+    const key = `${point.segment}:${point.elapsed_s}:${point.latitude}:${point.longitude}:${point.altitude_m}`;
+    unique.set(key, point);
+  });
+  return [...unique.values()].sort((a, b) => a.elapsed_s - b.elapsed_s).slice(-retained);
+}
+
+function applyLiveStatus(live, receiver) {
+  if (!live || typeof live.session_id !== 'string') return;
+  const previousRoute = state.live?.session_id === live.session_id ? state.live.route : undefined;
+  if (state.live && state.live.session_id !== live.session_id) {
+    state.history = []; state.route = []; state.frame = null;
+    state.mapProjection.clear(); state.dismissedCriticalKey = null;
+  }
+  state.live = { ...live, route: live.route || previousRoute, receiver: receiver || live.receiver };
+  setText('session-id', live.session_id);
+  if (!state.session) setText('session-label', 'Live telemetry session');
+  setText('sample-rate', `${number(state.config?.sample_hz, 2)} Hz`);
+  state.lastStatusAt = performance.now();
+  // The server already bounds this collection; retain active records first.
+  state.incidents = Array.isArray(live.incidents) ? live.incidents.slice(0, 10000 + (state.config?.rules?.length || 0)) : [];
+  if (state.session) {
+    state.session.metrics = live.metrics;
+    state.session.incident_counts = live.incident_counters?.active_by_severity || {};
+  }
+  renderIncidents();
+}
+
+function renderLiveIndicators() {
+  if (!state.liveMode) return;
+  const live = state.live;
+  const service = state.health?.service;
+  updatePill('live-backend-status', !state.backendReachable ? 'UNAVAILABLE'
+    : !service ? 'CHECKING' : service.running && service.publishing ? 'RUNNING' : 'SERVICE ERROR',
+  !state.backendReachable ? 'critical' : service?.running && service?.publishing ? 'normal' : 'unknown');
+  const receiver = live?.receiver;
+  const recent = state.lastStatusAt !== null && performance.now() - state.lastStatusAt < 6000;
+  updatePill('live-udp-status', !recent ? 'UNKNOWN' : receiver?.error ? 'ERROR'
+    : receiver?.running ? 'LISTENING' : 'STOPPED',
+  !recent ? 'unknown' : receiver?.error ? 'critical' : receiver?.running ? 'normal' : 'warning');
+  const labels = { waiting: 'WAITING FOR HEARTBEAT', connected: 'CONNECTED · HEARTBEAT OK',
+    degraded: 'DEGRADED · HEARTBEAT OK', disconnected: 'HEARTBEAT EXPIRED', error: 'UNAVAILABLE' };
+  const heartbeat = live?.validity?.HEARTBEAT;
+  const heartbeatOutdated = heartbeat?.status === 'fresh' && numeric(heartbeat.timeout_s) !== null
+    && (live.heartbeat_age_s + (performance.now() - state.lastStatusAt) / 1000 >= heartbeat.timeout_s);
+  const confirmed = recent && !heartbeatOutdated;
+  const label = confirmed ? labels[live?.state] || 'WAITING FOR TELEMETRY' : 'UNKNOWN · STATUS OUTDATED';
+  const severity = !confirmed ? 'unknown' : live?.state === 'connected' ? 'normal'
+    : ['error', 'disconnected'].includes(live?.state) ? 'critical' : 'warning';
+  updatePill('live-aircraft-status', label, severity);
+  updatePill('header-link-status', label, severity);
+  updatePill('live-websocket-status', String(state.streamStatus).toUpperCase(), state.streamStatus === 'open' ? 'normal' : 'warning');
+  setText('live-heartbeat-age', `${number(recent && !heartbeatOutdated ? live?.heartbeat_age_s : null, 1)} s`);
+  const message = !state.backendReachable ? 'Backend unavailable. No substitute data is displayed.'
+    : receiver?.error || live?.error || (state.streamStatus !== 'open' ? 'Telemetry stream unavailable; instruments are N/A.'
+      : live?.state === 'waiting' ? 'Waiting for the first aircraft HEARTBEAT; measurements are N/A.'
+        : live?.state === 'disconnected' ? 'HEARTBEAT expired. Measurements invalidated; historical data remains retained.'
+          : live?.state === 'degraded' ? 'HEARTBEAT received; some measurements are unavailable or expired.' : 'Passive live monitoring.');
+  setText('live-status-detail', message);
+  setText('live-retained-count', integer(live?.counters?.frames_retained));
+  setText('live-published-count', integer(live?.counters?.frames_published));
+  setText('live-received-count', integer(live?.counters?.messages_received));
+  const metrics = live?.metrics;
+  const labelsByMetric = { altitude_msl_m: 'Altitude MSL (m)', groundspeed_mps: 'Groundspeed (m/s)',
+    airspeed_mps: 'Airspeed (m/s)', battery_voltage_v: 'Battery voltage (V)', battery_current_a: 'Battery current (A)',
+    battery_remaining_pct: 'Battery remaining (%)', esc_temperature_c: 'ESC temperature (°C)',
+    max_vibration_mps2: 'Vibration (m/s²)', cross_track_error_m: '|Cross-track error| (m)', communication_drop_pct: 'Packet drop (%)' };
+  const table = $('#live-metric-table');
+  if (table) table.innerHTML = Object.entries(labelsByMetric).map(([key, labelText]) => {
+    const values = metrics?.statistics?.[key];
+    return `<tr><th scope="row">${labelText}</th><td>${number(values?.min)}</td><td>${number(values?.mean)}</td><td>${number(values?.max)}</td><td>${integer(metrics?.valid_counts?.[key])}</td></tr>`;
+  }).join('');
+  setText('live-window-range', `${formatTime(metrics?.start_elapsed_s)} – ${formatTime(metrics?.end_elapsed_s)}`);
+}
+
+function renderLiveFrame() {
+  updateFrame(state.frame);
+  renderLiveIndicators();
+}
+
+function acceptLiveEnvelope(payload) {
+  if (!payload.live) return;
+  state.liveRevision += 1;
+  state.lastTelemetryAt = performance.now();
+  state.streamStatus = 'open';
+  applyLiveStatus(payload.live, payload.live.receiver);
+  const frame = payload.frame;
+  state.frame = frame && frame.session_id === state.live?.session_id && Number.isInteger(frame.sequence) ? frame : null;
+  state.history = retainedHistory([...state.history, ...(state.frame ? [state.frame] : [])], state.live, state.frame);
+  const route = payload.live.route;
+  if (route) {
+    const latest = route.latest ? [{ ...route.latest, clientRevision: state.liveRevision }] : [];
+    state.route = mergeLiveRoute([...state.route, ...latest], route);
+    state.mapProjection.clear();
+  }
+  renderLiveFrame();
+}
+
+async function refreshLive() {
+  if (state.stopped || !state.liveMode || state.refreshing) return;
+  window.clearTimeout(state.refreshTimer); state.refreshTimer = null;
+  state.refreshing = true;
+  const revision = state.liveRevision;
+  const generation = state.socketGeneration;
+  try {
+    const [health, summary, history, route] = await Promise.all([
+      api('/api/health'), api('/api/session'), api('/api/history?limit=240'), api('/api/route?limit=10000'),
+    ]);
+    if (state.stopped) return;
+    state.backendReachable = true;
+    state.health = health;
+    // A response started before a WS update/reconnect must not roll it back.
+    if (generation === state.socketGeneration && health.mavlink?.session_id === summary.session_id) {
+      if (revision === state.liveRevision) {
+        applySessionSummary(summary);
+        applyLiveStatus(health.mavlink, health.receiver);
+        if (['waiting', 'disconnected', 'error'].includes(state.live?.state)) state.frame = null;
+      }
+      // Heal missed WS publications without overwriting newer WS observations.
+      if (summary.session_id === state.live?.session_id) {
+        state.history = retainedHistory(revision === state.liveRevision ? [...state.history, ...history]
+          : [...history, ...state.history], state.live, state.frame);
+        if (revision === state.liveRevision) state.live.route = {
+          limit: state.live.route?.limit || 10000, retained_count: route.length, latest: route.at(-1) || null,
+        };
+        state.route = mergeLiveRoute([...route, ...state.route.filter(point => point.clientRevision > revision)], state.live.route);
+      }
+      state.mapProjection.clear();
+      renderLiveFrame();
+    }
+  } catch (error) {
+    state.backendReachable = false;
+    console.warn('Live status refresh failed', error);
+  } finally {
+    state.refreshing = false;
+    renderLiveIndicators();
+    if (!state.stopped) state.refreshTimer = window.setTimeout(refreshLive, 2000);
+  }
+}
+
+function checkStreamFreshness() {
+  if (!state.liveMode) return;
+  const timeout = Math.max(2000, 3000 / (numeric(state.config?.sample_hz) || 4));
+  if (state.lastTelemetryAt !== null && performance.now() - state.lastTelemetryAt >= timeout) {
+    state.frame = null;
+    if (state.streamStatus === 'open') state.streamStatus = 'stalled';
+    renderLiveFrame();
+  } else renderLiveIndicators();
+}
+
+function stopUpdates() {
+  state.stopped = true;
+  state.socketGeneration += 1;
+  ['pingTimer', 'watchdogTimer', 'localTimer'].forEach(key => { window.clearInterval(state[key]); state[key] = null; });
+  ['reconnectTimer', 'refreshTimer', 'startupTimer'].forEach(key => { window.clearTimeout(state[key]); state[key] = null; });
+  state.socket?.close();
+  state.socket = null;
 }
 
 function buildCompassTicks() {
@@ -162,9 +400,10 @@ function buildMapGrid(groupId, width, height) {
 }
 
 function routeProjection(route, width, height, margin = 55) {
-  if (!route.length) return { points: [], minLat: 0, maxLat: 1, minLon: 0, maxLon: 1 };
-  const lats = route.map(point => Number(point.latitude)).filter(Number.isFinite);
-  const lons = route.map(point => Number(point.longitude)).filter(Number.isFinite);
+  route = route.filter(validCoordinates);
+  if (!route.length) return { points: [], project: () => null };
+  const lats = route.map(point => point.latitude);
+  const lons = route.map(point => point.longitude);
   let minLat = Math.min(...lats);
   let maxLat = Math.max(...lats);
   let minLon = Math.min(...lons);
@@ -172,7 +411,7 @@ function routeProjection(route, width, height, margin = 55) {
   if (maxLat - minLat < 1e-7) { minLat -= 0.001; maxLat += 0.001; }
   if (maxLon - minLon < 1e-7) { minLon -= 0.001; maxLon += 0.001; }
   const latitudeCentre = (minLat + maxLat) / 2;
-  const cosLat = Math.cos(latitudeCentre * Math.PI / 180);
+  const cosLat = Math.max(1e-6, Math.cos(latitudeCentre * Math.PI / 180));
   const rangeX = (maxLon - minLon) * cosLat;
   const rangeY = maxLat - minLat;
   const scale = Math.min((width - margin * 2) / rangeX, (height - margin * 2) / rangeY);
@@ -180,22 +419,32 @@ function routeProjection(route, width, height, margin = 55) {
   const usedHeight = rangeY * scale;
   const xOffset = (width - usedWidth) / 2;
   const yOffset = (height - usedHeight) / 2;
-  const points = route.map(point => ({
-    x: xOffset + (Number(point.longitude) - minLon) * cosLat * scale,
-    y: height - (yOffset + (Number(point.latitude) - minLat) * scale),
-    altitude: Number(point.altitude_m) || 0,
-    elapsed: Number(point.elapsed_s) || 0,
-  }));
-  return { points, minLat, maxLat, minLon, maxLon };
+  const project = point => validCoordinates(point) ? ({
+    x: xOffset + (point.longitude - minLon) * cosLat * scale,
+    y: height - (yOffset + (point.latitude - minLat) * scale),
+    altitude: numeric(point.altitude_m), elapsed: numeric(point.elapsed_s), segment: point.segment,
+  }) : null;
+  return { points: route.map(project), project, minLat, maxLat, minLon, maxLon };
+}
+
+function validCoordinates(point) {
+  return point && numeric(point.latitude) !== null && numeric(point.longitude) !== null
+    && Math.abs(point.latitude) <= 90 && Math.abs(point.longitude) <= 180;
 }
 
 function pathFromPoints(points) {
-  return points.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`).join(' ');
+  let previous = null;
+  return points.map(point => {
+    if (!point) { previous = null; return ''; }
+    const move = !previous || previous.segment !== point.segment;
+    previous = point;
+    return `${move ? 'M' : 'L'} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`;
+  }).join(' ');
 }
 
 function updateRouteMaps(frame) {
-  if (!state.route.length || !frame) return;
-  const currentIndex = clamp(Number(frame.sequence) || 0, 0, state.route.length - 1);
+  const currentIndex = state.liveMode ? state.route.length - 1
+    : clamp(Number(frame?.sequence) || 0, 0, state.route.length - 1);
   const configurations = [
     { prefix: 'overview', width: 900, height: 520 },
     { prefix: 'navigation', width: 1000, height: 620 },
@@ -209,18 +458,24 @@ function updateRouteMaps(frame) {
       const fullPath = document.getElementById(`${prefix}-route-path`);
       if (fullPath) fullPath.setAttribute('d', pathFromPoints(projection.points));
       const home = document.getElementById(`${prefix}-home-marker`);
-      if (home && projection.points[0]) home.setAttribute('transform', `translate(${projection.points[0].x} ${projection.points[0].y})`);
+      if (home) {
+        home.style.visibility = !state.liveMode && projection.points.length ? '' : 'hidden';
+        if (projection.points[0]) home.setAttribute('transform', `translate(${projection.points[0].x} ${projection.points[0].y})`);
+      }
     }
     const completed = projection.points.slice(0, currentIndex + 1);
     const completedPath = document.getElementById(`${prefix}-route-complete`);
     if (completedPath) completedPath.setAttribute('d', pathFromPoints(completed));
     const vehicle = document.getElementById(`${prefix}-vehicle-marker`);
-    const vehiclePoint = projection.points[currentIndex] || projection.points.at(-1);
-    if (vehicle && vehiclePoint) {
-      const heading = Number(frame.navigation?.heading_deg) || 0;
+    const heading = numeric(frame?.navigation?.heading_deg);
+    const vehiclePoint = state.liveMode ? projection.project(frame?.navigation)
+      : projection.points[currentIndex] || projection.points.at(-1);
+    if (vehicle) vehicle.style.visibility = vehiclePoint && heading !== null ? '' : 'hidden';
+    if (vehicle && vehiclePoint && heading !== null) {
       vehicle.setAttribute('transform', `translate(${vehiclePoint.x} ${vehiclePoint.y}) rotate(${heading})`);
     }
     const target = document.getElementById(`${prefix}-target-marker`);
+    if (target) target.style.visibility = !state.liveMode && projection.points.length ? '' : 'hidden';
     const targetPoint = projection.points[Math.min(projection.points.length - 1, currentIndex + Math.max(20, Math.floor(projection.points.length * 0.08)))];
     if (target && targetPoint) target.setAttribute('transform', `translate(${targetPoint.x} ${targetPoint.y})`);
   });
@@ -264,8 +519,8 @@ function drawLineChart(canvasId, series, options = {}) {
 
   const activeSeries = series.map(item => ({
     ...item,
-    values: item.values.map(Number).filter(Number.isFinite),
-  })).filter(item => item.values.length > 1);
+    values: item.values.map(numeric),
+  })).filter(item => item.values.some(value => value !== null));
   if (!activeSeries.length) {
     ctx.fillStyle = COLOURS.muted; ctx.font = '11px Segoe UI'; ctx.textAlign = 'center';
     ctx.fillText('No telemetry history available', width / 2, height / 2);
@@ -273,17 +528,26 @@ function drawLineChart(canvasId, series, options = {}) {
   }
 
   activeSeries.forEach((item, seriesIndex) => {
-    const min = options.zeroBaseline ? Math.min(0, ...item.values) : Math.min(...item.values);
-    const max = Math.max(...item.values);
+    const known = item.values.filter(value => value !== null);
+    const min = options.zeroBaseline ? Math.min(0, ...known) : Math.min(...known);
+    const max = Math.max(...known);
     const span = Math.max(1e-6, max - min);
     ctx.strokeStyle = item.colour;
     ctx.lineWidth = seriesIndex === 0 ? 2.3 : 1.8;
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     ctx.beginPath();
+    let drawing = false;
+    const firstTime = numeric(state.history[0]?.elapsed_s);
+    const lastTime = numeric(state.history.at(-1)?.elapsed_s);
     item.values.forEach((value, index) => {
-      const x = padding.left + plotWidth * index / Math.max(1, item.values.length - 1);
+      if (value === null) { drawing = false; return; }
+      const elapsed = numeric(state.history[index]?.elapsed_s);
+      const fraction = firstTime !== null && lastTime !== null && elapsed !== null && lastTime > firstTime
+        ? (elapsed - firstTime) / (lastTime - firstTime) : index / Math.max(1, item.values.length - 1);
+      const x = padding.left + plotWidth * fraction;
       const y = padding.top + plotHeight - (value - min) / span * plotHeight;
-      if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      if (!drawing) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      drawing = true;
     });
     ctx.stroke();
     const last = item.values.at(-1);
@@ -305,35 +569,42 @@ function drawLineChart(canvasId, series, options = {}) {
 
 function drawSparkline(svgId, values) {
   const svg = document.getElementById(svgId);
-  if (!svg || values.length < 2) return;
+  if (!svg) return;
+  svg.innerHTML = '';
+  if (values.length < 2) return;
   const width = 460; const height = 80; const pad = 4;
-  const numeric = values.map(Number).filter(Number.isFinite);
-  if (numeric.length < 2) return;
-  const min = Math.min(...numeric); const max = Math.max(...numeric); const span = Math.max(1e-6, max - min);
-  const points = numeric.map((value, index) => ({
-    x: pad + (width - pad * 2) * index / (numeric.length - 1),
+  const known = values.map(numeric).filter(value => value !== null);
+  if (known.length < 2) return;
+  const min = Math.min(...known); const max = Math.max(...known); const span = Math.max(1e-6, max - min);
+  const points = values.map((value, index) => numeric(value) === null ? null : ({
+    x: pad + (width - pad * 2) * index / (values.length - 1),
     y: pad + (height - pad * 2) * (1 - (value - min) / span),
   }));
   const path = pathFromPoints(points);
-  const fill = `${path} L ${points.at(-1).x} ${height} L ${points[0].x} ${height} Z`;
-  svg.innerHTML = `<path class="spark-fill" d="${fill}"></path><path class="spark-line" d="${path}"></path>`;
+  const fill = points.every(Boolean) ? `<path class="spark-fill" d="${path} L ${points.at(-1).x} ${height} L ${points[0].x} ${height} Z"></path>` : '';
+  svg.innerHTML = `${fill}<path class="spark-line" d="${path}"></path>`;
 }
 
 function drawTrajectory3D(frame) {
   const canvas = $('#trajectory-3d');
-  if (!canvas || !state.route.length) return;
+  if (!canvas) return;
   const { context: ctx, width, height } = resizeCanvas(canvas);
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = '#F8FBFD'; ctx.fillRect(0, 0, width, height);
 
-  const route = state.route;
+  const route = state.route.filter(point => validCoordinates(point) && numeric(point.altitude_m) !== null);
+  if (!route.length) {
+    ctx.fillStyle = COLOURS.muted; ctx.textAlign = 'center';
+    ctx.fillText('No valid position / altitude available', width / 2, height / 2);
+    return;
+  }
   const lat0 = Number(route[0].latitude);
   const lon0 = Number(route[0].longitude);
   const cosLat = Math.cos(lat0 * Math.PI / 180);
   const local = route.map(point => ({
     x: (Number(point.longitude) - lon0) * 111320 * cosLat,
     y: (Number(point.latitude) - lat0) * 111320,
-    z: Number(point.altitude_m) || 0,
+    z: point.altitude_m, segment: point.segment,
   }));
   const maxX = Math.max(1, ...local.map(p => Math.abs(p.x)));
   const maxY = Math.max(1, ...local.map(p => Math.abs(p.y)));
@@ -356,20 +627,25 @@ function drawTrajectory3D(frame) {
     ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.stroke();
   }
 
-  const currentIndex = clamp(Number(frame?.sequence) || 0, 0, local.length - 1);
+  const currentIndex = state.liveMode ? local.length - 1 : clamp(Number(frame?.sequence) || 0, 0, local.length - 1);
   const drawPath = (points, colour, widthValue, alpha = 1) => {
     if (points.length < 2) return;
     ctx.globalAlpha = alpha; ctx.strokeStyle = colour; ctx.lineWidth = widthValue; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     ctx.beginPath();
     points.forEach((point, index) => {
       const p = project(point);
-      if (index === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      if (index === 0 || points[index - 1].segment !== point.segment) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
     });
     ctx.stroke(); ctx.globalAlpha = 1;
   };
   drawPath(local, '#A9BAC6', 2, 0.45);
   drawPath(local.slice(0, currentIndex + 1), COLOURS.navy, 3.2, 1);
-  const point = project(local[currentIndex]);
+  const nav = frame?.navigation;
+  if (state.liveMode && (!validCoordinates(nav) || numeric(nav.altitude_msl_m) === null)) return;
+  const point = project(state.liveMode ? {
+    x: (nav.longitude - lon0) * 111320 * cosLat,
+    y: (nav.latitude - lat0) * 111320, z: nav.altitude_msl_m,
+  } : local[currentIndex]);
   ctx.fillStyle = COLOURS.sky; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.arc(point.x, point.y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 }
@@ -377,12 +653,17 @@ function drawTrajectory3D(frame) {
 function updateHorizon(worldId, roll, pitch) {
   const world = document.getElementById(worldId);
   if (!world) return;
-  const safeRoll = Number(roll) || 0;
-  const safePitch = clamp(Number(pitch) || 0, -30, 30);
+  const known = numeric(roll) !== null && numeric(pitch) !== null;
+  world.style.visibility = known ? '' : 'hidden';
+  if (world.parentElement) world.parentElement.dataset.available = String(known);
+  if (!known) return;
+  const safeRoll = roll;
+  const safePitch = clamp(pitch, -30, 30);
   world.style.transform = `rotate(${-safeRoll}deg) translateY(${safePitch * 1.15}px)`;
 }
 
 function activeIncidents(elapsed) {
+  if (state.liveMode) return state.incidents.filter(incident => incident.ended_s === null);
   return state.incidents.filter(incident => {
     const start = Number(incident.started_s) || 0;
     const end = incident.ended_s == null ? Infinity : Number(incident.ended_s);
@@ -396,17 +677,19 @@ function updateHeader(frame) {
   const critical = active.find(item => item.severity === 'critical') || (frame.supervisory?.emergency_alert ? { title: frame.supervisory.emergency_alert } : null);
   const warning = active.find(item => item.severity === 'warning') || faults[0];
 
-  updatePill('header-link-status', frame.state?.connected ? 'CONNECTED' : 'OFFLINE', frame.state?.connected ? 'normal' : 'critical');
+  if (!state.liveMode) updatePill('header-link-status', frame.state?.connected ? 'CONNECTED' : 'OFFLINE', frame.state?.connected ? 'normal' : 'critical');
   const safeReturn = frame.power?.safe_return_available;
   updatePill('header-safe-return', safeReturn === true ? 'AVAILABLE' : safeReturn === false ? 'UNAVAILABLE' : 'UNKNOWN', safeReturn === true ? 'normal' : safeReturn === false ? 'warning' : 'unknown');
-  updatePill('header-alert-status', critical ? 'CRITICAL' : warning ? 'ATTENTION' : 'NOMINAL', critical ? 'critical' : warning ? 'warning' : 'normal');
+  updatePill('header-alert-status', critical ? 'CRITICAL' : warning ? 'ATTENTION' : state.liveMode ? 'NO CONFIRMED ALARMS' : 'NOMINAL', critical ? 'critical' : warning ? 'warning' : state.liveMode ? 'unknown' : 'normal');
 
   const banner = $('#critical-banner');
-  const criticalKey = critical ? `${critical.title}-${Math.floor(frame.elapsed_s)}` : null;
+  const criticalKey = critical ? (state.liveMode ? critical.id : `${critical.title}-${Math.floor(frame.elapsed_s)}`) : null;
   if (critical && state.dismissedCriticalKey !== criticalKey) {
     banner.hidden = false;
     setText('critical-banner-title', critical.title || 'Critical telemetry condition');
-    setText('critical-banner-detail', 'Review the active incident, associated subsystem and recovery margin.');
+    setText('critical-banner-detail', critical.data_state === 'unknown'
+      ? 'Telemetry unknown: this incident remains unresolved; recovery is not confirmed.'
+      : 'Review the active incident, associated subsystem and recovery margin.');
     banner.dataset.key = criticalKey;
   } else if (!critical) {
     banner.hidden = true;
@@ -421,7 +704,7 @@ function updateOverview(frame) {
   const supervisory = frame.supervisory || {};
 
   setText('strip-mode', frame.state?.mode || 'UNKNOWN');
-  setText('strip-armed', frame.state?.armed ? 'ARMED' : 'DISARMED');
+  setText('strip-armed', frame.state?.armed === true ? 'ARMED' : frame.state?.armed === false ? 'DISARMED' : 'UNKNOWN');
   setText('strip-gps', nav.fix_label || 'UNKNOWN');
   setText('strip-satellites', integer(nav.satellites));
   setText('strip-mission', supervisory.mission_status || 'UNKNOWN');
@@ -436,11 +719,17 @@ function updateOverview(frame) {
   setText('altitude-value', number(nav.relative_altitude_m, 1));
   setText('climb-value', number(nav.climb_rate_mps, 1));
   const compass = $('#compass-arrow');
-  if (compass) compass.style.transform = `rotate(${Number(nav.heading_deg) || 0}deg)`;
+  if (compass) {
+    compass.style.visibility = numeric(nav.heading_deg) === null ? 'hidden' : '';
+    if (numeric(nav.heading_deg) !== null) compass.style.transform = `rotate(${nav.heading_deg}deg)`;
+  }
 
-  const remaining = clamp(Number(power.battery_remaining_pct) || 0, 0, 100);
+  const remaining = numeric(power.battery_remaining_pct) === null ? null : clamp(power.battery_remaining_pct, 0, 100);
   const gauge = $('#battery-gauge');
-  if (gauge) gauge.style.setProperty('--value', remaining);
+  if (gauge) {
+    gauge.classList.toggle('unavailable', remaining === null);
+    gauge.style.setProperty('--value', remaining === null ? 0 : remaining);
+  }
   setText('battery-percent', `${number(remaining, 0)}%`);
   setText('battery-voltage', `${number(power.battery_voltage_v, 2)} V`);
   setText('battery-current', `${number(power.battery_current_a, 1)} A`);
@@ -465,7 +754,10 @@ function updateNavigation(frame) {
   setText('wind-speed', `${number(nav.wind_speed_mps, 1)} m/s`);
   setText('wind-direction', `${number(nav.wind_direction_deg, 0)} deg`);
   const windArrow = $('#wind-arrow');
-  if (windArrow) windArrow.style.transform = `rotate(${Number(nav.wind_direction_deg) || 0}deg)`;
+  if (windArrow) {
+    windArrow.style.visibility = numeric(nav.wind_direction_deg) === null ? 'hidden' : '';
+    if (numeric(nav.wind_direction_deg) !== null) windArrow.style.transform = `rotate(${nav.wind_direction_deg}deg)`;
+  }
   drawTrajectory3D(frame);
 }
 
@@ -477,12 +769,12 @@ function renderEsc(frame) {
     container.innerHTML = '<div class="condition-empty">ESC telemetry not available</div>';
     return;
   }
-  const maximumRpm = Math.max(1, ...esc.map(item => Number(item.rpm) || 0));
+  const maximumRpm = Math.max(1, ...esc.map(item => numeric(item.rpm)).filter(value => value !== null));
   container.innerHTML = esc.map(item => {
     const status = item.status || 'unknown';
     return `<div class="esc-card ${escapeHtml(status)}">
       <div class="esc-card-header"><strong>ESC ${integer(item.index)}</strong><span class="esc-status">${escapeHtml(status)}</span></div>
-      <div class="esc-rpm"><span>Rotational speed</span><strong>${integer(item.rpm)} RPM</strong><div class="esc-rpm-bar"><i style="width:${clamp((Number(item.rpm) || 0) / maximumRpm * 100, 0, 100)}%"></i></div></div>
+      <div class="esc-rpm"><span>Rotational speed</span><strong>${integer(item.rpm)} RPM</strong><div class="esc-rpm-bar"><i style="visibility:${numeric(item.rpm) === null ? 'hidden' : 'visible'};width:${numeric(item.rpm) === null ? 0 : clamp(item.rpm / maximumRpm * 100, 0, 100)}%"></i></div></div>
       <div class="esc-metrics">
         <div><span>Current</span><strong>${number(item.current_a, 1)} A</strong></div>
         <div><span>Voltage</span><strong>${number(item.voltage_v, 1)} V</strong></div>
@@ -500,7 +792,8 @@ function updateEnergy(frame) {
   setText('maximum-esc-temp', `${number(propulsion.maximum_temperature_c, 1)} deg C`);
   setText('estimate-endurance', number(power.estimated_endurance_min, 0));
   setText('estimate-range', `${number(power.estimated_range_km, 1)} km`);
-  setText('estimate-home', `${number((frame.navigation?.distance_home_m || 0) / 1000, 2)} km`);
+  const distanceHome = numeric(frame.navigation?.distance_home_m);
+  setText('estimate-home', `${number(distanceHome === null ? null : distanceHome / 1000, 2)} km`);
   setText('estimate-safe-return', power.safe_return_available === true ? 'AVAILABLE' : power.safe_return_available === false ? 'UNAVAILABLE' : 'UNKNOWN');
   setText('estimate-battery-temp', `${number(power.battery_temperature_c, 1)} deg C`);
   setText('rpm-spread-badge', `RPM spread ${number(propulsion.rpm_spread_pct, 1)}%`);
@@ -524,6 +817,20 @@ function updateDynamics(frame) {
 function renderSensorGrid(frame) {
   const container = $('#sensor-grid');
   if (!container) return;
+  if (state.liveMode) {
+    const system = frame.system || {};
+    const masks = [system.sensors_present_mask, system.sensors_enabled_mask, system.sensors_health_mask];
+    const sensors = [['Gyroscope', 1], ['Accelerometer', 2], ['Magnetometer', 4], ['Barometer', 8]].map(([name, mask]) => {
+      const status = !masks.every(value => numeric(value) !== null) ? 'N/A'
+        : !(masks[0] & mask) ? 'NOT REPORTED' : !(masks[1] & mask) ? 'DISABLED' : masks[2] & mask ? 'READY' : 'CHECK';
+      return [name, status];
+    });
+    const fix = numeric(frame.navigation?.fix_type);
+    sensors.unshift(['GNSS', fix === null ? 'N/A' : fix >= 3 ? 'READY' : 'CHECK']);
+    sensors.push(['Autopilot', frame.state?.connected === true ? 'REPORTING' : 'N/A']);
+    container.innerHTML = sensors.map(([name, status]) => `<div class="sensor-item ${status === 'READY' || status === 'REPORTING' ? '' : status === 'CHECK' ? 'warning' : 'unknown'}"><i></i><strong>${name}</strong><span>${status}</span></div>`).join('');
+    return;
+  }
   const fixOk = Number(frame.navigation?.fix_type) >= 3;
   const diagnostics = frame.system || {};
   const sensors = [
@@ -542,7 +849,8 @@ function renderFaultRegister(frame) {
   if (!container) return;
   const faults = frame.supervisory?.active_faults || [];
   if (!faults.length) {
-    container.innerHTML = '<div class="fault-clear">No active supervisory faults</div>';
+    container.innerHTML = state.liveMode ? '<div class="condition-unavailable">Supervisory fault telemetry is not provided by this MAVLink source.</div>'
+      : '<div class="fault-clear">No active supervisory faults</div>';
     return;
   }
   const critical = Boolean(frame.supervisory?.emergency_alert);
@@ -552,10 +860,10 @@ function renderFaultRegister(frame) {
 function updateSafety(frame) {
   const supervisory = frame.supervisory || {};
   const system = frame.system || {};
-  setText('critical-incident-count', integer(state.session?.incident_counts?.critical || 0));
-  setText('warning-incident-count', integer(state.session?.incident_counts?.warning || 0));
-  setText('active-fault-count', integer((supervisory.active_faults || []).length));
-  setText('safety-count', integer((supervisory.active_faults || []).length));
+  setText('critical-incident-count', integer(state.liveMode ? state.live?.incident_counters?.active_by_severity?.critical : state.session?.incident_counts?.critical || 0));
+  setText('warning-incident-count', integer(state.liveMode ? state.live?.incident_counters?.active_by_severity?.warning : state.session?.incident_counts?.warning || 0));
+  setText('active-fault-count', state.liveMode ? 'N/A' : integer((supervisory.active_faults || []).length));
+  setText('safety-count', integer(state.liveMode ? state.live?.incident_counters?.active_total : (supervisory.active_faults || []).length));
   setText('supervisory-mission', supervisory.mission_status || 'UNKNOWN');
   setText('supervisory-power', supervisory.power_status || 'UNKNOWN');
   setText('supervisory-energy', supervisory.energy_status || 'UNKNOWN');
@@ -576,7 +884,8 @@ function renderActiveConditions(frame) {
   if (!container) return;
   const active = activeIncidents(frame.elapsed_s);
   if (!active.length && !(frame.supervisory?.active_faults || []).length) {
-    container.innerHTML = '<div class="condition-empty">No active conditions</div>';
+    container.innerHTML = state.liveMode ? '<div class="condition-unavailable">No confirmed active alarms. Missing measurements cannot confirm a normal condition.</div>'
+      : '<div class="condition-empty">No active conditions</div>';
     return;
   }
   const source = active.length ? active : (frame.supervisory.active_faults || []).map((title, index) => ({
@@ -586,7 +895,7 @@ function renderActiveConditions(frame) {
     started_s: Math.max(0, frame.elapsed_s - index),
   }));
   container.innerHTML = source.slice(0, 5).map(item => `<div class="condition-item ${item.severity === 'critical' ? 'critical' : ''}">
-    <span class="condition-bar"></span><div><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subsystem || 'System')}</small></div><time>${formatTime(item.started_s)}</time>
+    <span class="condition-bar"></span><div><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subsystem || 'System')}${item.data_state === 'unknown' ? ' · UNKNOWN DATA — UNRESOLVED' : ''}</small></div><time>${formatTime(item.started_s)}</time>
   </div>`).join('');
 }
 
@@ -599,22 +908,21 @@ function renderIncidents() {
     container.innerHTML = `${header}<div class="condition-empty">No incidents in this filter</div>`;
     return;
   }
-  container.innerHTML = header + incidents.map(item => `<div class="incident-row ${escapeHtml(item.severity)}">
+  container.innerHTML = header + incidents.slice(0, state.liveMode ? 1000 : incidents.length).map(item => `<div class="incident-row ${escapeHtml(item.severity)}">
     <div><strong>${formatTime(item.started_s)}</strong><small>${number(item.duration_s, 1)} s duration</small></div>
     <div><span class="severity-label">${escapeHtml(item.severity)}</span></div>
-    <div><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subsystem)} - ${escapeHtml(item.recommendation)}</small></div>
+    <div><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subsystem)} - ${escapeHtml(item.recommendation)}</small>${state.liveMode ? `<small class="incident-availability">${item.ended_s === null ? item.data_state === 'unknown' ? 'ACTIVE · DATA UNKNOWN · RECOVERY UNCONFIRMED' : 'ACTIVE' : item.end_reason === 'session_reset' ? 'INTERRUPTED BY RESTART' : 'RECOVERED'} · ${escapeHtml(item.session_id)}</small>` : ''}</div>
     <div><strong>${escapeHtml(item.peak_value ?? '--')} ${escapeHtml(item.unit || '')}</strong><small>${escapeHtml(item.threshold_text)}</small></div>
     <div><button type="button" data-acknowledge="${escapeHtml(item.id)}" ${item.acknowledged ? 'disabled' : ''}>${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button></div>
   </div>`).join('');
 }
 
 function updateCharts() {
-  if (!state.history.length) return;
   const h = state.history;
   drawLineChart('overview-trend-chart', [
     { label: 'Alt', colour: COLOURS.navy, values: h.map(f => f.navigation?.relative_altitude_m) },
     { label: 'G/S', colour: COLOURS.sky, values: h.map(f => f.navigation?.groundspeed_mps) },
-    { label: 'XTE', colour: COLOURS.amber, values: h.map(f => Math.abs(f.navigation?.cross_track_error_m || 0)) },
+    { label: 'XTE', colour: COLOURS.amber, values: h.map(f => numeric(f.navigation?.cross_track_error_m) === null ? null : Math.abs(f.navigation.cross_track_error_m)) },
   ]);
   drawLineChart('navigation-error-chart', [
     { label: 'XTE', colour: COLOURS.navy, values: h.map(f => f.navigation?.cross_track_error_m) },
@@ -639,7 +947,7 @@ function updateCharts() {
 }
 
 function updatePlayback(playback, frame) {
-  if (!playback) return;
+  if (state.liveMode || !playback) return;
   state.playback = playback;
   const duration = state.session?.duration_s || state.route.at(-1)?.elapsed_s || 0;
   setText('elapsed-display', formatTime(frame?.elapsed_s || playback.elapsed_s));
@@ -654,10 +962,11 @@ function updatePlayback(playback, frame) {
 }
 
 function updateFrame(frame, playback = state.playback) {
-  if (!frame) return;
+  if (!frame && !state.liveMode) return;
   state.frame = frame;
+  frame = frame || emptyFrame();
   const last = state.history.at(-1);
-  if (!last || last.sequence !== frame.sequence) {
+  if (!state.liveMode && (!last || last.sequence !== frame.sequence)) {
     state.history.push(frame);
     if (state.history.length > 240) state.history.shift();
   }
@@ -684,12 +993,13 @@ function applySessionSummary(summary) {
   state.session = summary;
   setText('session-label', summary.label || 'Flight-test session');
   setText('session-id', summary.session_id || 'UNKNOWN');
-  setText('source-label', `${String(summary.source || 'unknown').toUpperCase()} PLAYBACK`);
+  setText('source-label', `${String(summary.source || 'unknown').toUpperCase()} ${state.liveMode ? 'LIVE' : 'PLAYBACK'}`);
   setText('sample-rate', `${number(summary.nominal_rate_hz, 2)} Hz`);
   setText('duration-display', formatTime(summary.duration_s));
   setText('critical-incident-count', integer(summary.incident_counts?.critical || 0));
   setText('warning-incident-count', integer(summary.incident_counts?.warning || 0));
-  setText('data-disclaimer', summary.disclaimer || 'Verify telemetry provenance and configured engineering thresholds before use.');
+  setText('data-disclaimer', state.liveMode ? 'Live monitoring. Unknown or expired values are N/A; live exports are unavailable.'
+    : summary.disclaimer || 'Verify telemetry provenance and configured engineering thresholds before use.');
   renderMetadata(summary.metadata || {});
 }
 
@@ -702,7 +1012,8 @@ function renderMetadata(metadata) {
   setText('metadata-version', metadata.version ?? 'Not available');
   setText('metadata-inactive-count', integer(metadata.inactive_topic_count));
   setText('metadata-storage-badge', String(metadata.storage_identifier || 'UNKNOWN').toUpperCase());
-  setText('metadata-warning', metadata.warning || 'Metadata inventory loaded successfully.');
+  setText('metadata-warning', state.liveMode ? 'RosBag metadata and topic inventory do not apply to live MAVLink telemetry.'
+    : metadata.warning || 'Metadata inventory loaded successfully.');
 }
 
 function renderTopics() {
@@ -735,32 +1046,51 @@ function renderThresholds() {
 }
 
 function openSocket() {
+  if (state.stopped || state.localMode) return;
+  window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null;
+  window.clearInterval(state.pingTimer); state.pingTimer = null;
+  const generation = ++state.socketGeneration;
+  const previous = state.socket;
+  if (previous) previous.close();
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = `${protocol}//${window.location.host}/ws/telemetry`;
   const socket = new WebSocket(url);
   state.socket = socket;
+  const current = () => !state.stopped && state.socket === socket && state.socketGeneration === generation;
   socket.addEventListener('open', () => {
-    updatePill('header-link-status', 'CONNECTED', 'normal');
-    window.setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }));
+    if (!current()) return;
+    state.streamStatus = 'open';
+    if (state.liveMode) renderLiveIndicators();
+    else updatePill('header-link-status', 'CONNECTED', 'normal');
+    state.pingTimer = window.setInterval(() => {
+      if (current() && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping' }));
     }, 15000);
   });
   socket.addEventListener('message', event => {
+    if (!current()) return;
     try {
       const payload = JSON.parse(event.data);
-      if (payload.type === 'telemetry') updateFrame(payload.frame, payload.playback);
+      if (payload.type === 'telemetry') {
+        if (state.liveMode) acceptLiveEnvelope(payload);
+        else updateFrame(payload.frame, payload.playback);
+      }
     } catch (error) {
       console.error('Invalid telemetry payload', error);
     }
   });
   socket.addEventListener('close', () => {
-    updatePill('header-link-status', 'RECONNECTING', 'warning');
-    if (!state.localMode) window.setTimeout(openSocket, 1800);
+    if (!current()) return;
+    window.clearInterval(state.pingTimer); state.pingTimer = null;
+    state.streamStatus = 'disconnected';
+    if (state.liveMode) { state.frame = null; renderLiveFrame(); }
+    else updatePill('header-link-status', 'RECONNECTING', 'warning');
+    if (!state.localMode) state.reconnectTimer = window.setTimeout(openSocket, 1800);
   });
-  socket.addEventListener('error', () => socket.close());
+  socket.addEventListener('error', () => { if (current()) socket.close(); });
 }
 
 async function playbackCommand(action, value = null) {
+  if (state.liveMode || state.config?.capabilities?.playback === false) return;
   if (state.localMode) {
     localPlaybackCommand(action, value);
     return;
@@ -805,6 +1135,12 @@ function activateTab(tab) {
 }
 
 function initialiseControls() {
+  $$('.export-card').forEach(link => link.addEventListener('click', event => {
+    if (link.getAttribute('aria-disabled') === 'true') {
+      event.preventDefault();
+      showToast('This export is unavailable for the current source.', 'warning');
+    }
+  }));
   $('#playback-button')?.addEventListener('click', () => playbackCommand('toggle'));
   $('#speed-select')?.addEventListener('change', event => playbackCommand('speed', Number(event.target.value)));
   $('#playback-slider')?.addEventListener('change', event => playbackCommand('seek', Number(event.target.value) / 1000));
@@ -1060,12 +1396,27 @@ function createLocalFallback() {
 }
 
 async function initialiseData() {
+  if (state.stopped) return;
+  window.clearTimeout(state.startupTimer); state.startupTimer = null;
   try {
-    const [session, config, route, incidents, topics, history, latest, playback] = await Promise.all([
-      api('/api/session'), api('/api/config'), api('/api/route'), api('/api/incidents'), api('/api/topics?active_only=false'), api('/api/history?limit=240'), api('/api/latest'), api('/api/playback'),
+    const config = await api('/api/config');
+    if (state.stopped) return;
+    state.backendReachable = true;
+    configureCapabilities(config);
+    renderThresholds();
+    if (state.liveMode) {
+      renderLiveFrame();
+      openSocket();
+      window.clearInterval(state.watchdogTimer);
+      state.watchdogTimer = window.setInterval(checkStreamFreshness, 1000);
+      await refreshLive();
+      return;
+    }
+    const [session, route, incidents, topics, history, latest, playback] = await Promise.all([
+      api('/api/session'), api('/api/route'), api('/api/incidents'), api('/api/topics?active_only=false'), api('/api/history?limit=240'), api('/api/latest'), api('/api/playback'),
     ]);
+    if (state.stopped) return;
     state.session = session;
-    state.config = config;
     state.route = route;
     state.incidents = incidents;
     state.topics = topics;
@@ -1077,11 +1428,22 @@ async function initialiseData() {
     openSocket();
     if ((config.warnings || []).length) config.warnings.forEach(warning => showToast(warning, 'warning', 6500));
   } catch (error) {
-    console.warn('Dashboard API unavailable; starting browser-only demo.', error);
-    state.localMode = true;
-    createLocalFallback();
-    showToast('Server API unavailable. Running the browser-only synthetic demo; exports are disabled.', 'warning', 6500);
-    $$('.export-card').forEach(link => link.addEventListener('click', event => { event.preventDefault(); showToast('Start the Python server to generate CSV, JSON and PDF outputs.', 'warning'); }));
+    if (state.stopped) return;
+    state.backendReachable = false;
+    if (!state.liveMode && (state.config?.capabilities?.playback === true || window.location.protocol === 'file:')) {
+      console.warn('Playback API unavailable; starting browser-only demo.', error);
+      state.localMode = true;
+      createLocalFallback();
+      configureCapabilities(state.config);
+      showToast('Server API unavailable. Running the browser-only synthetic demo; exports are disabled.', 'warning', 6500);
+    } else {
+      console.warn('Backend unavailable; no synthetic fallback.', error);
+      setText('session-label', 'Backend unavailable — retrying');
+      setText('source-label', state.liveMode ? 'LIVE · BACKEND UNAVAILABLE' : 'SOURCE UNAVAILABLE');
+      updatePill('header-link-status', 'BACKEND UNAVAILABLE', 'critical');
+      if (state.liveMode) { state.frame = null; renderLiveFrame(); }
+      state.startupTimer = window.setTimeout(initialiseData, 2000);
+    }
   }
 }
 
@@ -1098,3 +1460,5 @@ async function initialise() {
 }
 
 document.addEventListener('DOMContentLoaded', initialise);
+window.addEventListener('pagehide', stopUpdates);
+window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });

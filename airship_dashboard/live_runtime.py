@@ -220,11 +220,16 @@ class LiveRuntime:
         }
 
     def envelope(self, view: LiveSnapshot) -> dict[str, Any]:
+        assert self.session is not None
+        route_count, last_point = self.session.trajectory_tail()
         return {
             "type": "telemetry",
             "frame": view.frame.model_dump(mode="json") if view.frame is not None else None,
             "playback": None,
-            "live": {**live_status(view), "receiver": self.receiver_status()},
+            "live": {**live_status(view), "receiver": self.receiver_status(),
+                "route": {"retained_count": route_count, "limit": self.settings.mavlink_route_limit,
+                    "latest": ({**last_point.point.model_dump(mode="json"), "segment": last_point.segment}
+                               if last_point is not None else None)}},
         }
 
     async def _publish(self) -> None:

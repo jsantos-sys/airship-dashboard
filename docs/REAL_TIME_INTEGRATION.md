@@ -254,9 +254,8 @@ bind address/port are independent; selecting a source never changes aircraft
 stream rates or sends a HEARTBEAT. Use one application worker per UDP bind address
 and port; a second listener reports an occupied-port error rather than sharing it.
 
-This stage exposes a backend API. The browser files are unchanged and their
-playback-oriented flows have not yet been adapted to live capabilities or null
-frames during initial waiting. No new live exports are implemented.
+The browser adaptation in step 6 consumes these contracts, including null frames
+during initial waiting. No new live exports are implemented.
 
 ### Live HTTP contract
 
@@ -293,7 +292,11 @@ Live `/ws/telemetry` keeps the existing `type`, `frame`, `playback` keys:
 
 The example abbreviates `live`: actual messages also include per-message validity,
 HEARTBEAT age, receiver/session/incident counters, incidents, window metrics and
-warning history. `frame` is a canonical `TelemetryFrame` after the first accepted
+warning history. Step 6 adds optional `live.route` metadata: `retained_count`,
+`limit`, and `latest` (a retained RoutePoint with its `segment`, or null). This
+additive field leaves the existing envelope/TelemetryFrame fields unchanged. The
+session copies only its retained tail/count for each publication, not its full
+trajectory. `frame` is a canonical `TelemetryFrame` after the first accepted
 HEARTBEAT; before it there are status-only envelopes. An initial current view is
 sent on subscription; further views continue at `mavlink_publish_hz`, including
 loss/error states. `playback` is always null. Incoming ping yields pong; other
@@ -326,6 +329,101 @@ retention/acknowledgment, repeated shutdown, slow clients and demo/RosBag playba
 The receiver's real MAVLink v1/v2/CRC tests still require the optional `pymavlink`
 dependency and report explicit skips when unavailable. A manual SITL/browser
 validation remains separate from these automated backend tests.
+
+## Browser live mode (Phase 2, step 6)
+
+`web/app.js` reads `/api/config` **before** requesting mode-specific endpoints.
+`capabilities.live === true` selects live behavior, regardless of the source name.
+Playback still loads `/api/latest`, playback state, topics, incidents and the
+recorded route as before. Live current instruments use the WebSocket's canonical
+view rather than treating the last historical `/api/latest` publication as fresh.
+Initial 404/no-frame conditions never activate synthetic data. If the source cannot
+be discovered because the backend is unavailable, the UI stays unavailable and
+retries. The existing browser demo remains available for static `file:` previews
+or a previously confirmed playback mode; it is never a live-mode fallback.
+
+The visible LIVE strip separates HTTP/backend service availability, UDP listener
+state, aircraft/HEARTBEAT state, and WebSocket transport state. Opening a WebSocket
+only changes the transport indicator. Waiting, degraded data, confirmed HEARTBEAT
+expiry, receiver errors and transport disconnection have distinct labels. A
+watchdog blanks current instruments after a stalled stream (at least two seconds,
+adjusted for slow configured publication). Outdated HEARTBEAT evidence is shown
+as unknown, not as a newly confirmed aircraft disconnection. Local elapsed time
+cannot establish that the receiver stopped receiving HEARTBEATs.
+
+Live play/pause, speed, timeline seeking and looping are hidden and disabled;
+their handlers also refuse playback requests. Export links respect their
+individual capability flags, lose their href/focus target when disabled, and
+explain unavailability. The normal playback controls, export links, layout
+customisation and tab navigation remain available for demo/RosBag.
+
+Numeric rendering rejects null, undefined, booleans, strings and nonfinite
+numbers. Actual numeric zero is retained. Unavailable attitude hides the horizon
+and labels it N/A; compass/wind arrows and current map markers require their
+corresponding measurements. Unknown battery state has a neutral gauge. Live
+sensor readiness uses reported status masks/measurements; it does not assume
+that absent sensors are healthy. MAVLink does not provide the supervisory fault
+inventory, so an empty inventory is not labelled a confirmed fault-free state.
+Charts keep missing samples as gaps, use elapsed time for their x axis, and clear
+obsolete graphics when buffers reset. Unknown readings do not become zero lines.
+
+WebSocket live metadata replaces the incident collection and updates the retained
+window metrics and lifetime counters. Active alarms use `ended_s === null`,
+including those whose data became unknown. Unknown-data incidents remain visible
+and explicitly unresolved; severity changes/acknowledgments preserve the server
+ID. Confirmed reboot interruptions are labelled separately from recovery.
+The Data & Export table exposes min/mean/max and valid sample counts for all
+existing metric series, with a retained-window interval distinct from lifetime
+received/published counters. Historical window statistics can remain available
+while current instrument readings are N/A.
+
+Browser chart history keeps at most 240 frames and never more than the server's
+reported retained-frame count. Frames are deduplicated by session ID and sequence;
+a new session epoch clears old frame/route buffers. The browser periodically
+refreshes health, summary, retained history and segmented route (two seconds after
+each completed request cycle, with five-second request timeouts). This heals
+missed WebSocket updates and respects backend retention without reconstructing
+trajectory segments from incomplete client observations. The current vehicle
+marker uses live coordinates. Each publication's optional `live.route` tail extends
+the drawn route immediately, with the server's segment/count/capacity; duplicate
+tails do not add points. HTTP supplies the full retained route to heal missed
+points, merging newer deltas if a response is delayed. Older backend envelopes
+without the optional route tail remain supported through HTTP synchronization.
+Live maps show no fabricated HOME/TARGET markers. Route projection caches are
+invalidated even when a rolling buffer keeps the same length. Client route
+capacity is 10,000 points; incident storage follows bounded server snapshots and
+the incident table renders at most 1,000 rows at a time.
+
+An HTTP refresh cannot roll back a newer WebSocket view or restore an older
+epoch. A single socket generation owns its ping/reconnect timers; obsolete socket
+callbacks are ignored. Page teardown stops polling, reconnects and timers, and a
+back/forward-cache restoration reloads to establish fresh state.
+
+### Dependency-free browser tests
+
+Generate fixture JSON using the actual FastAPI routes and live runtime with a
+simulated receiver/clock (no sockets, SITL, httpx or new packages), then use an
+existing Node.js runtime:
+
+```sh
+.venv/bin/python tests/web_contract_fixture.py > /tmp/airship-web-contracts.json
+AIRSHIP_UI_CONTRACT_FIXTURE=/tmp/airship-web-contracts.json node --test tests/test_web.cjs
+```
+
+The same suite can run in the Node runtime bundled with this VSCodium Flatpak:
+
+```sh
+AIRSHIP_UI_CONTRACT_FIXTURE=/tmp/airship-web-contracts.json \
+ELECTRON_RUN_AS_NODE=1 /app/share/codium/com.vscodium.codium --test tests/test_web.cjs
+```
+
+These tests execute the real client JavaScript against generated API/WebSocket
+payloads with a small DOM, canvas and transport harness. They cover capabilities,
+empty startup, separate connection indicators, zeros/N/A, unresolved/acknowledged
+alarms, bounded history, reconnection, stale streams, delayed HTTP responses,
+segmented routes and playback compatibility. They are functional tests, not
+full-browser layout/screenshot validation. A manual browser/SITL check remains
+pending; no frontend test sends MAVLink data.
 
 ## Option A - ROS 2 / MAVROS
 

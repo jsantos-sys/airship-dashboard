@@ -502,3 +502,22 @@ body.high-contrast .status-pill[data-state="critical"] { border-color: var(--red
   .workspace { padding: 0; }
   .panel { break-inside: avoid; box-shadow: none; }
 }
+/* Live-only additions keep the playback layout and controls intact. */
+[hidden] { display: none !important; }
+.live-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 24px; background: #edf5fb; border-bottom: 1px solid var(--line); }
+.live-status-bar .status-pill { background: #fff; }
+.live-badge { padding: 7px 11px; border-radius: 7px; color: #fff; background: var(--red); font-size: 12px; font-weight: 900; letter-spacing: .12em; }
+.live-status-bar p { flex-basis: 100%; margin: 0; font-size: 11px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.heartbeat-age { color: var(--muted); font-size: 10px; }
+.live-metrics-panel { grid-column: 1 / -1; }
+.live-counts { display: flex; flex-wrap: wrap; gap: 16px; color: var(--muted); font-size: 11px; }
+.live-counts strong { color: var(--ink); margin-left: 5px; }
+.live-metric-table { width: 100%; border-collapse: collapse; font-size: 11px; text-align: right; }
+.live-metric-table th, .live-metric-table td { padding: 8px; border-bottom: 1px solid var(--line); }
+.live-metric-table th:first-child { text-align: left; }
+.export-card[aria-disabled="true"] { opacity: .5; cursor: not-allowed; transform: none; box-shadow: none; }
+.radial-gauge.unavailable { background: #dce7ee; }
+.artificial-horizon[data-available="false"]::after { content: 'N/A'; position: absolute; inset: 0; display: grid; place-items: center; background: #edf2f5; color: #687d90; font-size: 22px; font-weight: 800; z-index: 5; }
+.condition-unavailable { padding: 16px; color: var(--muted); background: #f4f7f9; border: 1px dashed var(--line); border-radius: 9px; font-size: 11px; }
+.sensor-item.unknown i { background: var(--muted); box-shadow: none; }
+.incident-availability { font-weight: 700; }
