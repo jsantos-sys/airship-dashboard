@@ -4,14 +4,16 @@
 
 Keep the dashboard read-only and source-independent. The future live adapter should publish canonical `TelemetryFrame` objects to the same session/WebSocket layer used by RosBag playback.
 
-## Implemented standalone MAVLink session (Phase 2, step 3)
+## Implemented standalone MAVLink session (Phase 2, steps 3–4)
 
-`live_session.LiveMavlinkSession` connects the decoded receiver-envelope contract
+`live_session.LiveMavlinkSession` (also named `LiveDashboardSession`) connects the decoded receiver-envelope contract
 to `MavlinkAdapter`. It does not use the playback loader, start sockets, import
-`pymavlink`, send messages, compute alarms, export data or integrate with FastAPI.
+`pymavlink`, send messages, export data or integrate with FastAPI.
 The application still cannot select a live source through its playback entrypoint.
 
-Construction is inert. The caller explicitly chooses one or both operations:
+Construction reads the local configured thresholds YAML (or accepts copy-owned
+injected `rules`), but starts no tasks or I/O services. The caller explicitly
+chooses one or both operations:
 
 - `ingest(ReceivedMavlinkMessage)` accepts one decoded observation, and
   `publish_due()` emits a snapshot only when the configured deadline is due.
@@ -106,7 +108,8 @@ commands or changes to ArduPilot parameters.
 ### Publication, retention and counters
 
 `mavlink_publish_hz` controls publication (default 4 Hz), independently of message
-arrival. `snapshot()` only inspects current state. `publish_due()` emits at most
+arrival. `snapshot()` refreshes validity and alarms without publishing telemetry
+or adding metric samples. `publish_due()` emits at most
 one view when called, skips missed deadlines and never generates a catch-up burst.
 The async publication iterator supports injected sleep for deterministic tests;
 only one such iterator may run per session. Slow consumers get no accumulating
@@ -118,8 +121,7 @@ Consecutive identical positions are not duplicated. Missing position or link los
 breaks the segment. Inspection results are detached copies; modifying a returned
 frame cannot change the adapter or retained history. Internal timestamps and reboot
 evidence are bounded by the seven message types and two boot-bearing types.
-No incident buffer is allocated in this stage; its configured limit is reserved
-for the later incremental-alarm implementation.
+Closed incident retention uses `mavlink_incident_limit`; see the lifecycle below.
 
 Counters distinguish envelopes submitted (`messages_received`, including rejected
 ones), rejected submissions (`messages_ignored`, including initial quarantine),
@@ -129,6 +131,86 @@ counter deltas, not added again on every read. Session counters are lifetime tot
 except `frames_retained`, which describes the current epoch's bounded buffer.
 They do not estimate packets lost in transit or count sensor measurements from
 repeated publication of the same fresh observation.
+
+### Incremental alarms and acknowledgments
+
+`thresholds.IncrementalIncidentEvaluator` shares `_severity()` and
+`_threshold_text()` with playback, using exactly the same configured rules and
+strict threshold boundaries. `evaluate_incidents()` and the demo/RosBag paths
+are unchanged. Live rules are fixed for a session and must have unique IDs.
+
+The evaluator runs on the current normalised view before and after ingestion,
+and when inspecting/publishing current state. This captures excursions between
+publication ticks and observes expiry before accepting replacements. Expiration
+still precedes message priorities: a fresh alternative may confirm recovery;
+an expired alternative cannot. No background alarm task is created.
+
+There is one active incident per violated rule. Its ID and acknowledgment survive
+severity changes, expiry and ordinary reconnection. Unlike playback's separate
+severity windows, a live warning escalating to critical stays the same incident.
+`incident.severity` is the latest confirmed severity; `peak_severity` and
+`incident.peak_value` preserve the most severe/worst reading. Recovery requires
+an available, finite, valid normal reading. Zero is a reading; boolean safety
+rules require an actual boolean. Missing, invalid or expired values never mean
+recovery. They mark `data_state="unknown"`, clear `last_value`, and keep the
+incident open with its last confirmed severity and acknowledgment.
+
+`last_valid_s` is the last evaluation with an available value, not the original
+sensor timestamp; use snapshot validity for reception ages. `unknown_since_s`
+is the time unavailability was detected. Duration spans any unknown gaps and
+does not prove continuous exceedance; `has_unknown_gap` records this distinction.
+All these times are elapsed seconds within the record's `session_id` epoch.
+
+On confirmed reboot, previous active incidents are archived with
+`end_reason="session_reset"`, preserving acknowledgment. This is an interruption,
+not a recovery. A new violation in the new epoch gets a new ID. On disconnect,
+fatal error or explicit session closure, unresolved incidents remain open and
+unknown; these events cannot establish aircraft recovery.
+
+Only closed incidents are evicted, oldest first, after
+`mavlink_incident_limit`. Active incident count is bounded by the fixed rule count;
+active incidents are never removed for age or to fit the closed-history limit.
+Warnings are a bounded history of the latest event per code (LRU), not a list of
+currently active faults. Their capacity is `min(128, mavlink_incident_limit)`;
+codes/messages are capped at 128/512 characters. No unbounded deduplication set
+or incident index is retained.
+
+### Incremental window metrics and internal APIs
+
+`metrics.RollingWindowMetrics` adds one scalar contribution per published frame
+and evicts it with the oldest retained history frame. Compensated running sums
+and monotone min/max queues avoid rescanning the frame history. Capacity is
+`mavlink_history_limit`; the metric window resets with history on a confirmed
+reboot. Unknown and nonfinite values are excluded separately for each series;
+valid zero is included. Each metric exposes its valid sample count.
+
+These are publication-weighted min/mean/max statistics of **retained historical
+frames**, not statistics of all received observations or of the entire flight.
+Repeated publication of a still-fresh value contributes repeatedly, consistent
+with playback frame metrics. Old known samples remain historical samples even
+after current telemetry expires. Waiting snapshots add no frames; disconnected
+frames carry unknown measurements and evict history normally when published.
+`reported_energy_consumed_wh` is the latest frame's source-reported cumulative
+energy (possibly unknown), not energy consumed within the retained window.
+
+The following APIs are synchronous, local, and belong to the owning event loop:
+
+- `snapshot()` returns state, frame, validity, incident records, incident counters,
+  window metrics, warning history and existing receiver/session counters.
+- `incidents(active_only=False)` and `incident_counters()` refresh validity and
+  return detached current analysis; incident records wrap the existing `Incident`
+  model with availability, epoch and ending-reason metadata.
+- `acknowledge_incident(id)` acknowledges an active or retained closed incident,
+  returning a detached record; unknown/evicted IDs raise `KeyError`.
+- `metrics()` reads the current retained window without adding samples;
+  `warnings()` returns the bounded warning history.
+
+`IncidentCounters` distinguishes current active counts (including unknown active
+incidents) and retained closed count from lifetime totals: opened, recovered,
+interrupted and evicted incidents, plus evicted warnings. Lifetime counters and
+the bounded closed/warning archives survive reboot; window metrics do not.
+All returned nested models/dictionaries are detached from internal state.
+There are no REST/WebSocket routes or export changes in this stage.
 
 ## Option A - ROS 2 / MAVROS
 

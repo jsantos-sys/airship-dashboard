@@ -7,7 +7,8 @@ closes that receiver. All operations belong to one event loop/thread and use
 the same monotonic time domain as ReceivedMavlinkMessage.received_monotonic.
 
 See docs/REAL_TIME_INTEGRATION.md for freshness, reconnect and conservative
-restart-confirmation policies. There are no alarms, metrics or export services.
+restart-confirmation policies. Alarms follow observations; metrics follow the
+bounded publication window. There are no export or application services here.
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ from .config import Settings
 from .mavlink_adapter import MavlinkAdapter
 from .mavlink_receiver import MavlinkUdpReceiver, ReceivedMavlinkMessage, ReceiverClosed, ReceiverError
 from .models import RoutePoint, TelemetryFrame
+from .metrics import RollingWindowMetrics, WindowMetricsSnapshot
+from .thresholds import (IncrementalIncidentEvaluator, IncidentCounters, IncidentRecord,
+                         WarningRecord, load_rules)
 
 
 SessionState = Literal["waiting", "connected", "degraded", "disconnected", "error"]
@@ -67,6 +71,10 @@ class LiveSnapshot:
     heartbeat_age_s: float | None
     error: str | None
     closed: bool
+    incidents: tuple[IncidentRecord, ...]
+    incident_counters: IncidentCounters
+    metrics: WindowMetricsSnapshot
+    warnings: tuple[WarningRecord, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +102,8 @@ class LiveMavlinkSession:
 
     def __init__(self, settings: Settings, *, clock: Callable[[], float] = time.monotonic,
                  utc_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 session_id: str | None = None, airspeed_sensor_confirmed: bool = False):
+                 session_id: str | None = None, airspeed_sensor_confirmed: bool = False,
+                 rules: list[dict[str, Any]] | None = None):
         self._settings = replace(settings)
         self._clock = clock
         self._created = self._last_now = self._read_number(clock())
@@ -132,6 +141,12 @@ class LiveMavlinkSession:
         self._last_route_key: tuple[float, float, float] | None = None
         self._history: deque[TelemetryFrame] = deque(maxlen=self._settings.mavlink_history_limit)
         self._trajectory: deque[TrajectorySample] = deque(maxlen=self._settings.mavlink_route_limit)
+        self._metrics = RollingWindowMetrics(self._settings.mavlink_history_limit)
+        self._incidents = IncrementalIncidentEvaluator(
+            load_rules(self._settings.thresholds_path) if rules is None else rules,
+            session_id=self._session_id, closed_limit=self._settings.mavlink_incident_limit,
+            warning_limit=min(128, self._settings.mavlink_incident_limit))
+        self._last_analysis_state: SessionState | None = None
         self._counts = dict.fromkeys(("messages_received", "messages_ignored", "out_of_order",
                                      "publications", "frames_published", "receiver_drops",
                                      "reconnections", "restarts"), 0)
@@ -258,11 +273,13 @@ class LiveMavlinkSession:
         self._old_boot_guard.clear()
         self._counts["restarts"] += 1
         self._session_id = f"{self._base_id}-r{self._counts['restarts']}"
+        self._incidents.start_epoch(self._session_id, ended_s=now - self._epoch_start)
         self._epoch_start = now
         self._invalid_before = now
         self._sequence = 0
         self._segment += 1
         self._history.clear()
+        self._metrics.clear()
         self._trajectory.clear()
         self._last_route_key = None
         self._last_measurement = None
@@ -278,6 +295,12 @@ class LiveMavlinkSession:
         return True
 
     def ingest(self, observation: ReceivedMavlinkMessage) -> bool:
+        """Evaluate accepted observations, including excursions between publications."""
+        accepted = self._ingest(observation)
+        self._current(self._last_now)
+        return accepted
+
+    def _ingest(self, observation: ReceivedMavlinkMessage) -> bool:
         """Accept one receiver envelope; do not refresh ages for rejected data.
 
         False includes quarantined reboot evidence, which may be used later
@@ -288,6 +311,9 @@ class LiveMavlinkSession:
             raise RuntimeError("Session is closed")
         now = self._now()
         self._advance(now)
+        # Observe expiration before a replacement can hide an unknown interval,
+        # including when a reconnect arrives without an intervening publication.
+        self._current(now)
         self._counts["messages_received"] += 1
         message = observation.message
         kind = message.get_type()
@@ -358,7 +384,28 @@ class LiveMavlinkSession:
         return tuple(TrajectorySample(item.segment, item.point.model_copy(deep=True))
                      for item in self._trajectory)
 
-    def _view(self, now: float, sequence: int | None = None) -> LiveSnapshot:
+    def incidents(self, *, active_only: bool = False) -> tuple[IncidentRecord, ...]:
+        self._current(self._now())
+        return self._incidents.incidents(active_only=active_only)
+
+    def acknowledge_incident(self, incident_id: str) -> IncidentRecord:
+        self._current(self._now())
+        return self._incidents.acknowledge(incident_id)
+
+    def incident_counters(self) -> IncidentCounters:
+        self._current(self._now())
+        return self._incidents.counters()
+
+    def metrics(self) -> WindowMetricsSnapshot:
+        """Statistics of published/retained frames; inspection adds no samples."""
+        return self._metrics.snapshot()
+
+    def warnings(self) -> tuple[WarningRecord, ...]:
+        self._current(self._now())
+        return self._incidents.warnings()
+
+    def _current(self, now: float, sequence: int | None = None
+                 ) -> tuple[SessionState, TelemetryFrame | None, dict[str, MessageValidity]]:
         self._advance(now)
         validity: dict[str, MessageValidity] = {}
         available = set()
@@ -398,9 +445,21 @@ class LiveMavlinkSession:
                 state = "disconnected"
         if self._error is not None:
             state = "error"
+        if frame is not None:
+            self._incidents.update(frame)
+        if state != self._last_analysis_state:
+            if state != "connected":
+                self._incidents.note_warning(f"session:{state}",
+                    f"Telemetry session is {state}.", max(0.0, now - self._epoch_start))
+            self._last_analysis_state = state
+        return state, frame, validity
+
+    def _view(self, now: float, sequence: int | None = None) -> LiveSnapshot:
+        state, frame, validity = self._current(now, sequence)
         return LiveSnapshot(self._session_id, state, frame, validity, self.counters,
             None if self._heartbeat is None else now - self._heartbeat.received_monotonic,
-            self._error, self._closed)
+            self._error, self._closed, self._incidents.incidents(), self._incidents.counters(),
+            self._metrics.snapshot(), self._incidents.warnings())
 
     def snapshot(self) -> LiveSnapshot:
         """Inspect current validity without publishing or appending history."""
@@ -420,6 +479,7 @@ class LiveMavlinkSession:
             self._counts["frames_published"] += 1
             self._sequence += 1
             self._history.append(view.frame.model_copy(deep=True))
+            self._metrics.append(view.frame)
             point = view.frame.route_point
             if point is not None:
                 key = (point.latitude, point.longitude, point.altitude_m)
@@ -429,12 +489,13 @@ class LiveMavlinkSession:
             elif self._last_route_key is not None:
                 self._segment += 1
                 self._last_route_key = None
-        return replace(view, counters=self.counters)
+        return replace(view, counters=self.counters, metrics=self._metrics.snapshot())
 
     def fail(self, error: Exception | str) -> None:
         """Invalidate observations and retain an explicit, sticky receiver error."""
         self._lose_link(self._now())
         self._error = str(error)
+        self._current(self._last_now)
 
     def close(self) -> None:
         """Stop session operations only; the caller retains receiver ownership."""
@@ -442,6 +503,7 @@ class LiveMavlinkSession:
             self._lose_link(self._now())
             self._closed = True
             self._stop.set()
+            self._current(self._last_now)
 
     async def publications(self, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
                            ) -> AsyncIterator[LiveSnapshot]:
@@ -502,3 +564,8 @@ class LiveMavlinkSession:
             self._sync_receiver_drops(receiver)
             self._receiver = None
             self._lose_link(self._now())
+
+
+# Source-independent name for the future application integration; preserve the
+# public name introduced with the standalone MAVLink session in Phase 2, step 3.
+LiveDashboardSession = LiveMavlinkSession
