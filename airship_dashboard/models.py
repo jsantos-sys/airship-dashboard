@@ -26,15 +26,22 @@ class RoutePoint(BaseModel):
 
 class FlightState(BaseModel):
     connected: bool = False
-    armed: bool = False
-    guided: bool = False
-    manual_input: bool = False
+    # Nullable observations let live adapters distinguish unknown from false.
+    # Defaults remain unchanged for existing demo and RosBag callers.
+    armed: bool | None = False
+    guided: bool | None = False
+    manual_input: bool | None = False
     mode: str = "UNKNOWN"
     system_status: str = "UNKNOWN"
-    throttle_pct: float = 0.0
+    throttle_pct: float | None = 0.0
 
 
 class NavigationData(BaseModel):
+    """Geodetic navigation; compass heading is clockwise from north, in degrees.
+
+    Vertical speed/climb are positive up. Heading is distinct from ENU yaw.
+    """
+
     latitude: float | None = None
     longitude: float | None = None
     altitude_msl_m: float | None = None
@@ -61,13 +68,24 @@ class NavigationData(BaseModel):
 
 
 class AttitudeData(BaseModel):
+    """Body FLU (forward/left/up) orientation in world ENU (east/north/up).
+
+    Rotation is Rz(yaw) @ Ry(pitch) @ Rx(roll), mapping body to world.
+    Euler angles are in degrees: roll [-180, 180], pitch [-90, 90], yaw [0, 360).
+    Yaw is counterclockwise from east, so level north corresponds to 90 degrees.
+    Body angular velocity is [x, y, z] in deg/s, not Euler-angle derivatives;
+    acceleration is expressed in the same FLU body axes. Vibration is a per-axis
+    magnitude. Sources must normalise before constructing this model. See
+    docs/ARCHITECTURE.md for conversion and singularity details.
+    """
+
     roll_deg: float | None = None
     pitch_deg: float | None = None
     yaw_deg: float | None = None
-    angular_velocity_dps: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
-    linear_acceleration_mps2: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
-    vibration_mps2: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
-    max_vibration_mps2: float = 0.0
+    angular_velocity_dps: list[float | None] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+    linear_acceleration_mps2: list[float | None] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+    vibration_mps2: list[float | None] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+    max_vibration_mps2: float | None = 0.0
 
 
 class PowerData(BaseModel):
@@ -76,7 +94,7 @@ class PowerData(BaseModel):
     battery_power_w: float | None = None
     battery_remaining_pct: float | None = None
     battery_temperature_c: float | None = None
-    energy_consumed_wh: float = 0.0
+    energy_consumed_wh: float | None = 0.0
     energy_remaining_wh: float | None = None
     estimated_endurance_min: float | None = None
     estimated_range_km: float | None = None
@@ -110,11 +128,11 @@ class SystemData(BaseModel):
     sensors_present_mask: int | None = None
     sensors_enabled_mask: int | None = None
     sensors_health_mask: int | None = None
-    diagnostic_ok: int = 0
-    diagnostic_warning: int = 0
-    diagnostic_error: int = 0
-    diagnostic_stale: int = 0
-    data_age_ms: float = 0.0
+    diagnostic_ok: int | None = 0
+    diagnostic_warning: int | None = 0
+    diagnostic_error: int | None = 0
+    diagnostic_stale: int | None = 0
+    data_age_ms: float | None = 0.0
     source_rate_hz: float | None = None
 
 

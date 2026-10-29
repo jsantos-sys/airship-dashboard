@@ -139,7 +139,9 @@ def generate_demo_frames(sample_hz: float = 4.0, duration_s: float = 180.0) -> l
             attitude={
                 "roll_deg": 3.2 * math.sin(t / 4.4),
                 "pitch_deg": 2.1 * math.sin(t / 5.2 + 0.4),
-                "yaw_deg": heading,
+                # Synthetic body attitude uses ENU/FLU; heading remains a
+                # clockwise-from-north compass bearing in NavigationData.
+                "yaw_deg": (90.0 - heading) % 360.0,
                 "angular_velocity_dps": [1.3 * math.sin(t / 2), 0.9 * math.sin(t / 2.6), 2.2 * math.sin(t / 3.4)],
                 "linear_acceleration_mps2": [0.4 * math.sin(t / 3), 0.3 * math.sin(t / 4), 9.81 + 0.25 * math.sin(t / 2.2)],
                 "vibration_mps2": vibration,
