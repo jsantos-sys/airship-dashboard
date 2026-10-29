@@ -1,15 +1,16 @@
-# Future real-time integration
+# Real-time MAVLink integration
 
 ## Recommended principle
 
-Keep the dashboard read-only and source-independent. The future live adapter should publish canonical `TelemetryFrame` objects to the same session/WebSocket layer used by RosBag playback.
+Keep the dashboard read-only and source-independent. The MAVLink backend publishes
+canonical `TelemetryFrame` objects, preserving the existing playback contracts.
 
 ## Implemented standalone MAVLink session (Phase 2, steps 3–4)
 
 `live_session.LiveMavlinkSession` (also named `LiveDashboardSession`) connects the decoded receiver-envelope contract
 to `MavlinkAdapter`. It does not use the playback loader, start sockets, import
 `pymavlink`, send messages, export data or integrate with FastAPI.
-The application still cannot select a live source through its playback entrypoint.
+The application integration below owns these standalone session resources.
 
 Construction reads the local configured thresholds YAML (or accepts copy-owned
 injected `rules`), but starts no tasks or I/O services. The caller explicitly
@@ -210,7 +211,121 @@ incidents) and retained closed count from lifetime totals: opened, recovered,
 interrupted and evicted incidents, plus evicted warnings. Lifetime counters and
 the bounded closed/warning archives survive reboot; window metrics do not.
 All returned nested models/dictionaries are detached from internal state.
-There are no REST/WebSocket routes or export changes in this stage.
+The session itself owns no REST/WebSocket routes or exporters.
+
+## FastAPI integration (Phase 2, step 5)
+
+`main.create_app()` branches on the validated source. Demo and RosBag still use
+`DashboardSession` and `PlaybackController`, with their existing frames, metrics,
+exports and WebSocket envelope. MAVLink uses `live_runtime.LiveRuntime` instead.
+Importing modules or constructing an app starts no live receiver, socket or task.
+
+In MAVLink mode the FastAPI lifespan creates a fresh session, receive-only UDP
+receiver and bounded WebSocket manager. It starts the receiver, a session consumer
+and a publication task. Shutdown closes the session, cancels and awaits those
+tasks (including their child readers/sleepers), closes the receiver and closes
+client senders. Every lifespan entry creates new resources; single-use receiver
+instances and closed sessions are never restarted.
+
+Receiver startup errors (including missing `pymavlink`, unavailable address or
+occupied UDP port) keep the HTTP diagnostic service and status publisher running
+in `error`. Runtime socket failures or an unexpected receiver stop also become
+visible errors. There is no demo fallback or automatic retry after a fatal error.
+Ordinary HEARTBEAT loss/reconnection uses the session's existing freshness policy
+and does not recreate the socket. The receiver module remains unchanged and has
+no UDP write operation; the backend sends only HTTP/WebSocket responses to clients.
+
+### Starting the backend
+
+With the existing environment and optional `mavlink` extra already available:
+
+```sh
+AIRSHIP_SOURCE=mavlink \
+AIRSHIP_MAVLINK_UDP_ADDRESS=127.0.0.1 \
+AIRSHIP_MAVLINK_UDP_PORT=14550 \
+.venv/bin/python -m airship_dashboard.main --host 127.0.0.1 --port 8000
+```
+
+Alternatively set exported environment variables and use
+`uvicorn airship_dashboard.main:app`. `.env.example` is documentation; this app
+does not automatically load it. CLI values override environment values only when
+explicitly provided, including `--source mavlink`. HTTP host/port and MAVLink UDP
+bind address/port are independent; selecting a source never changes aircraft
+stream rates or sends a HEARTBEAT. Use one application worker per UDP bind address
+and port; a second listener reports an occupied-port error rather than sharing it.
+
+This stage exposes a backend API. The browser files are unchanged and their
+playback-oriented flows have not yet been adapted to live capabilities or null
+frames during initial waiting. No new live exports are implemented.
+
+### Live HTTP contract
+
+| Endpoint | MAVLink behavior |
+|---|---|
+| `GET /api/health` | HTTP 200 diagnostics: overall `status`, service/publisher status, receiver status/counters, current MAVLink state/validity/analysis and client delivery counters. `waiting` can have a healthy service; degraded/disconnected telemetry gives `status=degraded`; failures give `status=error`. Outside a running lifespan the live service returns 503. |
+| `GET /api/config` | `capabilities.live=true`, `playback=false`, export capabilities false, configured UDP target and existing thresholds. |
+| `GET /api/latest` | Latest retained **published** frame; 404 before the first telemetry publication or after a reboot clears history until the next publication. It is historical until the next tick; consult health/WebSocket validity for current link state. |
+| `GET /api/history` | Newest retained publications up to `limit`, including unknown frames published during loss. |
+| `GET /api/route` | Newest retained trajectory points up to `limit`; adds `segment` so a future client can break lines across missing position or reconnection. |
+| `GET /api/session` | Current state/error, retained frame interval/sequences, window metrics and separate lifetime counters. `started_utc`/`ended_utc` describe the retained interval and may be null. |
+| `GET /api/incidents` | Existing flat incident fields plus live availability/epoch/ending metadata. |
+| `POST /api/incidents/{id}/acknowledge` | Local acknowledgment only, preserving the live incident's ID; unknown/evicted IDs give 404. |
+| `GET /api/topics` | Empty list: live MAVLink has no RosBag topic inventory. |
+| `GET/POST /api/playback` | 409: playback operations do not apply to live telemetry. |
+| Existing CSV/JSON/PDF endpoints | 409 in live mode; unchanged in playback modes. |
+
+### WebSocket contract and slow clients
+
+Live `/ws/telemetry` keeps the existing `type`, `frame`, `playback` keys:
+
+```json
+{
+  "type": "telemetry",
+  "frame": null,
+  "playback": null,
+  "live": {
+    "state": "waiting",
+    "session_id": "MAVLINK-...",
+    "error": null
+  }
+}
+```
+
+The example abbreviates `live`: actual messages also include per-message validity,
+HEARTBEAT age, receiver/session/incident counters, incidents, window metrics and
+warning history. `frame` is a canonical `TelemetryFrame` after the first accepted
+HEARTBEAT; before it there are status-only envelopes. An initial current view is
+sent on subscription; further views continue at `mavlink_publish_hz`, including
+loss/error states. `playback` is always null. Incoming ping yields pong; other
+messages have no command dispatch or aircraft-control behavior.
+
+Each live client has two pending envelopes and at most one in-flight send. New
+updates replace the oldest pending envelope on overflow and increment
+`dropped_updates`. Each client has its own sender task; acquisition/publication
+only enqueue without awaiting network writes. A send exceeding one second
+disconnects that client (1013), increments `send_timeouts`, and leaves other
+clients and acquisition running. Socket-close operations also have a timeout;
+application shutdown uses close code 1001. Pong goes through the same sender to
+avoid concurrent writes. These delivery limits are internal defaults, independent
+of the configured receiver queue capacity.
+
+### Consistent retained snapshots and validation limits
+
+`LiveRuntime.capture()` returns a detached `RetainedLiveSnapshot` containing the
+current view, published history, segmented trajectory, receiver counters and
+service state. Its capture is synchronous with no awaits on the owning event
+loop, so an ingest, publication, acknowledgment or reboot cannot interleave its
+parts. The view describes capture-time validity; its metrics describe the retained
+published frames, which may precede that view. The snapshot prepares future
+export work and is not a new export endpoint.
+
+Automated API tests drive HTTP, WebSocket and lifespan ASGI calls directly, using
+a simulated monotonic clock and decoded-envelope receiver, without `httpx`, UDP
+traffic or SITL. They cover waiting, canonical frames, loss/reconnection, errors,
+retention/acknowledgment, repeated shutdown, slow clients and demo/RosBag playback.
+The receiver's real MAVLink v1/v2/CRC tests still require the optional `pymavlink`
+dependency and report explicit skips when unavailable. A manual SITL/browser
+validation remains separate from these automated backend tests.
 
 ## Option A - ROS 2 / MAVROS
 

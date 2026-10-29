@@ -380,6 +380,10 @@ class LiveMavlinkSession:
     def history(self) -> tuple[TelemetryFrame, ...]:
         return tuple(frame.model_copy(deep=True) for frame in self._history)
 
+    def latest_frame(self) -> TelemetryFrame | None:
+        """Latest retained publication, without copying the complete history."""
+        return self._history[-1].model_copy(deep=True) if self._history else None
+
     def trajectory(self) -> tuple[TrajectorySample, ...]:
         return tuple(TrajectorySample(item.segment, item.point.model_copy(deep=True))
                      for item in self._trajectory)

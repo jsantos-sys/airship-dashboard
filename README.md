@@ -256,6 +256,26 @@ See:
 - `docs/ANALYTICS_AND_EQUATIONS.md`
 - `docs/TESTING_AND_LIMITATIONS.md`
 
+## MAVLink live backend
+
+The backend supports passive MAVLink monitoring with `AIRSHIP_SOURCE=mavlink`.
+With the existing Python environment and optional `mavlink` dependency available:
+
+```sh
+AIRSHIP_SOURCE=mavlink .venv/bin/python -m airship_dashboard.main --port 8000
+```
+
+UDP reception defaults to `127.0.0.1:14550`, independently of HTTP port 8000.
+Configure it with `AIRSHIP_MAVLINK_UDP_ADDRESS` and `AIRSHIP_MAVLINK_UDP_PORT`.
+Reception starts only in the FastAPI lifespan and never transmits MAVLink data.
+`/api/health` reports receiver and aircraft-link state; `/ws/telemetry` uses
+`playback: null` and adds live validity, alarms and metrics. No fallback to demo
+occurs on errors. Playback and export endpoints return 409 in live mode.
+
+This stage covers the backend; the browser UI is unchanged. See
+[real-time integration](docs/REAL_TIME_INTEGRATION.md) for endpoint contracts,
+resource ownership, retention, slow-client handling and current limitations.
+
 ## API summary
 
 | Endpoint | Purpose |
