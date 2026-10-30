@@ -247,7 +247,20 @@ AIRSHIP_MAVLINK_UDP_PORT=14550 \
 ```
 
 Alternatively set exported environment variables and use
-`uvicorn airship_dashboard.main:app`. `.env.example` is documentation; this app
+`AIRSHIP_SOURCE=mavlink .venv/bin/python -m uvicorn airship_dashboard.main:app --loop asyncio`.
+MAVLink requires this explicit loop for direct Uvicorn launches: uvloop's raw
+UDP `sock_recvfrom()` is unimplemented in the installed version and raises an
+empty-message `NotImplementedError`. The dashboard CLI selects `loop="asyncio"`
+only for MAVLink; demo/RosBag keep `loop="auto"`. App construction/lifespan does
+not replace a running event loop or change its policy.
+
+Receiver failures log their traceback on the backend. API error strings include
+the exception class and message, without traceback or local-variable dumps. If
+the UDP task fails immediately after startup, the consumer propagates the stored
+receiver exception and its cause, rather than reporting an ownership violation.
+The runtime remains the socket owner; the session never starts a receiver itself.
+
+`.env.example` is documentation; this app
 does not automatically load it. CLI values override environment values only when
 explicitly provided, including `--source mavlink`. HTTP host/port and MAVLink UDP
 bind address/port are independent; selecting a source never changes aircraft

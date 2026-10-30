@@ -18,7 +18,7 @@ from fastapi.encoders import jsonable_encoder
 
 from .config import Settings
 from .live_session import LiveDashboardSession, LiveSnapshot, TrajectorySample
-from .mavlink_receiver import MavlinkUdpReceiver
+from .mavlink_receiver import MavlinkUdpReceiver, error_summary
 from .models import TelemetryFrame
 from .thresholds import IncidentRecord, load_rules
 
@@ -212,7 +212,7 @@ class LiveRuntime:
         receiver = self.receiver
         return {
             "running": receiver.running if receiver is not None else False,
-            "error": str(receiver.error) if receiver is not None and receiver.error is not None else None,
+            "error": error_summary(receiver.error) if receiver is not None and receiver.error is not None else None,
             "address": self.settings.mavlink_udp_address, "port": self.settings.mavlink_udp_port,
             "local_address": receiver.local_address if receiver is not None else None,
             "queued_messages": receiver.queued_messages if receiver is not None else 0,

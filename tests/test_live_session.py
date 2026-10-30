@@ -517,7 +517,7 @@ def test_error_is_explicit_sticky_and_distinct_from_connection_loss():
     core(session, clock)
     session.fail(ReceiverError("socket failed"))
     view = session.snapshot()
-    assert view.state == "error" and view.error == "socket failed"
+    assert view.state == "error" and view.error == "ReceiverError: socket failed"
     assert view.frame.state.connected is False
     assert view.frame.navigation.latitude is None
     assert not feed(session, clock, "HEARTBEAT")
@@ -574,6 +574,7 @@ class FakeReceiver:
 
     def __init__(self, drops=0):
         self.running = True
+        self.error = None
         self.stats = ReceiverStats(messages_dropped=drops)
         self.queue = asyncio.Queue()
         self.cancelled_reads = 0
@@ -676,7 +677,7 @@ def test_unexpected_consumer_exception_sets_error_and_still_reaches_caller():
         with pytest.raises(RuntimeError, match="unexpected receive failure"):
             await session.consume(receiver)
         assert session.snapshot().state == "error"
-        assert session.snapshot().error == "unexpected receive failure"
+        assert session.snapshot().error == "RuntimeError: unexpected receive failure"
     asyncio.run(scenario())
 
 

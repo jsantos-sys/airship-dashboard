@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, replace
 from ipaddress import ip_address
+import logging
 import socket
 import struct
 import time
@@ -37,6 +38,7 @@ from .config import Settings
 
 
 MAX_DATAGRAM_BYTES = 65535
+logger = logging.getLogger(__name__)
 PeerAddress = tuple[str, int] | tuple[str, int, int, int]
 
 
@@ -46,6 +48,12 @@ class ReceiverError(RuntimeError):
 
 class ReceiverClosed(ReceiverError):
     """The receiver was closed and its queue is empty."""
+
+
+def error_summary(error: Exception) -> str:
+    """API-safe summary: exception type/message, never traceback or locals."""
+    message = str(error)
+    return f"{type(error).__name__}: {message}" if message else type(error).__name__
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,10 +178,11 @@ class MavlinkUdpReceiver:
             self._task = asyncio.create_task(self._run(), name="airship-mavlink-udp")
             self._started = True
         except Exception as exc:
+            logger.exception("Unable to start MAVLink UDP receiver")
             if isinstance(exc, OSError):
                 self._stats.socket_errors += 1
             error = exc if isinstance(exc, ReceiverError) else ReceiverError(
-                f"Unable to open UDP receiver at {self._address}:{self._port}: {exc}")
+                f"Unable to open UDP receiver at {self._address}:{self._port}: {error_summary(exc)}")
             self._error = error
             self._finish()
             if error is exc:
@@ -195,9 +204,10 @@ class MavlinkUdpReceiver:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            logger.exception("MAVLink UDP receiver failed")
             if isinstance(exc, OSError):
                 self._stats.socket_errors += 1
-            self._error = ReceiverError(f"MAVLink UDP receiver failed: {exc}")
+            self._error = ReceiverError(f"MAVLink UDP receiver failed: {error_summary(exc)}")
             self._error.__cause__ = exc
         finally:
             self._finish()
@@ -272,9 +282,10 @@ class MavlinkUdpReceiver:
             if sock is not None:
                 sock.close()
         except OSError as exc:
+            logger.exception("Unable to close MAVLink UDP receiver")
             self._stats.socket_errors += 1
             if self._error is None:
-                self._error = ReceiverError(f"Unable to close UDP receiver: {exc}")
+                self._error = ReceiverError(f"Unable to close UDP receiver: {error_summary(exc)}")
                 self._error.__cause__ = exc
         finally:
             self._terminal = True

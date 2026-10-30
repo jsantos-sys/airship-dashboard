@@ -435,7 +435,10 @@ def run() -> None:
         if getattr(args, name) is not None:
             setattr(settings, name, getattr(args, name))
     settings.validate()
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info")
+    # uvloop's raw UDP sock_recvfrom() is not implemented. Preserve automatic
+    # loop selection for playback, but select the supported loop for MAVLink.
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info",
+                loop="asyncio" if settings.source == "mavlink" else "auto")
 
 
 if __name__ == "__main__":

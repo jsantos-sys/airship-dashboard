@@ -265,6 +265,11 @@ With the existing Python environment and optional `mavlink` dependency available
 AIRSHIP_SOURCE=mavlink .venv/bin/python -m airship_dashboard.main --port 8000
 ```
 
+The CLI selects Uvicorn's `asyncio` loop for MAVLink. For a direct Uvicorn launch,
+use `AIRSHIP_SOURCE=mavlink .venv/bin/python -m uvicorn airship_dashboard.main:app --loop asyncio`.
+The installed uvloop does not implement the receiver's raw UDP `sock_recvfrom()`.
+Demo/RosBag retain automatic event-loop selection.
+
 UDP reception defaults to `127.0.0.1:14550`, independently of HTTP port 8000.
 Configure it with `AIRSHIP_MAVLINK_UDP_ADDRESS` and `AIRSHIP_MAVLINK_UDP_PORT`.
 Reception starts only in the FastAPI lifespan and never transmits MAVLink data.

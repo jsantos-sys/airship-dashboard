@@ -26,7 +26,8 @@ from uuid import uuid4
 
 from .config import Settings
 from .mavlink_adapter import MavlinkAdapter
-from .mavlink_receiver import MavlinkUdpReceiver, ReceivedMavlinkMessage, ReceiverClosed, ReceiverError
+from .mavlink_receiver import (MavlinkUdpReceiver, ReceivedMavlinkMessage, ReceiverClosed,
+                               ReceiverError, error_summary)
 from .models import RoutePoint, TelemetryFrame
 from .metrics import RollingWindowMetrics, WindowMetricsSnapshot
 from .thresholds import (IncrementalIncidentEvaluator, IncidentCounters, IncidentRecord,
@@ -504,7 +505,7 @@ class LiveMavlinkSession:
     def fail(self, error: Exception | str) -> None:
         """Invalidate observations and retain an explicit, sticky receiver error."""
         self._lose_link(self._now())
-        self._error = str(error)
+        self._error = error_summary(error) if isinstance(error, Exception) else error
         self._current(self._last_now)
 
     def close(self) -> None:
@@ -546,6 +547,10 @@ class LiveMavlinkSession:
         if self._closed or self._error is not None or self._receiver is not None:
             raise RuntimeError("Session cannot attach this receiver")
         if not receiver.running:
+            # start() may have succeeded before its UDP task failed at the first
+            # receive. Preserve that failure instead of blaming ownership.
+            if receiver.error is not None:
+                raise receiver.error
             raise RuntimeError("Receiver must already be started by its owner")
         self._receiver = receiver
         self._sync_receiver_drops()
