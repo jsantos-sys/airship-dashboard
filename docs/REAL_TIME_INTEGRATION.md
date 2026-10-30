@@ -246,6 +246,35 @@ AIRSHIP_MAVLINK_UDP_PORT=14550 \
 .venv/bin/python -m airship_dashboard.main --host 127.0.0.1 --port 8000
 ```
 
+For the confirmed SITL battery configuration, select its independent YAML file:
+
+```sh
+.venv/bin/python -m airship_dashboard.main --source mavlink --port 8001 \
+  --thresholds config/thresholds_sitl.yaml
+```
+
+`--thresholds` sets the existing `Settings.thresholds_path`. It expands `~` and
+resolves relative paths from the working directory. Omitting it preserves
+`config/thresholds.yaml` and its global 22.5/21.5 V voltage thresholds. There is no
+automatic profile selection by source, vehicle ID or incoming MAVLink data.
+Programmatic app factories can instead pass `Settings(thresholds_path=Path(...))`.
+The option is for the dashboard CLI and cannot be passed to Uvicorn directly.
+
+The SITL file contains all existing rules unchanged except
+`battery_voltage_low.warning=10.5` and `critical=null`. This uses the confirmed
+`BATT_LOW_VOLT=10.5`; an unconfigured `BATT_CRT_VOLT=0` does not become a critical
+zero-volt limit or trigger an inferred replacement. The strict comparison gives
+no voltage alarm at 12.6 or 10.5 V and warning below 10.5 V. Missing voltage remains
+unknown. The threshold table displays "critical not configured" for null levels.
+
+Other rules, including battery remaining percentage, are still Dashboard
+engineering policies, not confirmed autopilot parameters. Capacity/monitor values
+do not imply voltage limits and do not select a profile. The profile changes
+monitoring only; it neither reads nor writes ArduPilot parameters or reproduces
+the autopilot's complete failsafe logic. Profiles are independent full rule lists,
+not patches merged into global rules. Rules are loaded once per session; restart
+the Dashboard after selecting/editing a profile and verify `/api/config`.
+
 Alternatively set exported environment variables and use
 `AIRSHIP_SOURCE=mavlink .venv/bin/python -m uvicorn airship_dashboard.main:app --loop asyncio`.
 MAVLink requires this explicit loop for direct Uvicorn launches: uvloop's raw

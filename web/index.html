@@ -126,7 +126,7 @@
             <div class="panel-tools"><span class="live-marker">LIVE</span><button class="drag-handle" title="Drag to reorder" type="button">::</button></div>
           </div>
           <div class="map-shell">
-            <svg id="overview-map" class="route-map" viewBox="0 0 900 520" role="img" aria-label="Two-dimensional flight trajectory">
+            <svg id="overview-map" class="route-map" viewBox="0 0 900 520" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Two-dimensional flight trajectory">
               <defs>
                 <linearGradient id="routeGradient" x1="0" y1="0" x2="1" y2="1">
                   <stop offset="0" stop-color="#43A9E0" />
@@ -142,6 +142,11 @@
                 <circle r="17"></circle><path d="M0 -12 L7 9 L0 5 L-7 9 Z"></path>
               </g>
               <g id="overview-target-marker" class="map-marker target-marker"><circle r="8"></circle><circle r="15"></circle><text x="20" y="5">TARGET</text></g>
+              <g id="overview-map-scale" class="map-scale" visibility="hidden" aria-label="Map scale unavailable">
+                <rect x="-132" y="-29" width="144" height="41" rx="5"></rect>
+                <path id="overview-scale-bar" d=""></path>
+                <text id="overview-scale-label" x="0" y="-10" text-anchor="end">N/A</text>
+              </g>
             </svg>
             <div class="map-overlay top-left">
               <span>LAT</span><strong id="map-latitude">--</strong>
@@ -256,13 +261,18 @@
         <article class="panel span-2 row-span-2" data-panel-id="navigation-map">
           <div class="panel-header"><div><span class="panel-kicker">Mission geometry</span><h2>2D track and guidance state</h2></div><button class="drag-handle" type="button">::</button></div>
           <div class="map-shell navigation-map-shell">
-            <svg id="navigation-map" class="route-map" viewBox="0 0 1000 620" role="img" aria-label="Navigation trajectory">
+            <svg id="navigation-map" class="route-map" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Navigation trajectory">
               <g class="map-grid" id="navigation-map-grid"></g>
               <path id="navigation-route-path" class="route-path" d=""></path>
               <path id="navigation-route-complete" class="route-path route-complete" d=""></path>
               <g id="navigation-home-marker" class="map-marker home-marker"><circle r="10"></circle><path d="M-5 3 L-5 -3 L0 -8 L5 -3 L5 3 Z"></path><text x="15" y="5">HOME</text></g>
               <g id="navigation-vehicle-marker" class="map-marker vehicle-marker"><circle r="17"></circle><path d="M0 -12 L7 9 L0 5 L-7 9 Z"></path></g>
               <g id="navigation-target-marker" class="map-marker target-marker"><circle r="8"></circle><circle r="15"></circle><text x="20" y="5">TARGET</text></g>
+              <g id="navigation-map-scale" class="map-scale" visibility="hidden" aria-label="Map scale unavailable">
+                <rect x="-132" y="-29" width="144" height="41" rx="5"></rect>
+                <path id="navigation-scale-bar" d=""></path>
+                <text id="navigation-scale-label" x="0" y="-10" text-anchor="end">N/A</text>
+              </g>
             </svg>
           </div>
         </article>

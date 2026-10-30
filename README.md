@@ -195,6 +195,28 @@ Generates a three-page engineering report with:
 
 Thresholds are configured in `config/thresholds.yaml`. Defaults are **engineering placeholders**, not certified operational limits. Validate them against the vehicle configuration, approved test card, ArduPilot failsafes and flight-test risk assessment.
 
+For the validated ArduPilot SITL setup, explicitly select the independent profile:
+
+```sh
+.venv/bin/python -m airship_dashboard.main --source mavlink --port 8001 \
+  --thresholds config/thresholds_sitl.yaml
+```
+
+This profile changes only `battery_voltage_low`: warning below **10.5 V** and
+`critical: null`, reflecting the confirmed `BATT_LOW_VOLT=10.5` and unconfigured
+`BATT_CRT_VOLT=0`. At 12.6 V it produces no voltage alert; below 10.5 V it produces
+a warning, without inventing a critical voltage. The frontend labels that level
+"critical not configured". All other limits, including battery-percentage limits,
+remain **Dashboard policies, not confirmed ArduPilot parameters**.
+
+Without `--thresholds`, the existing global 22.5/21.5 V limits and default behavior
+are unchanged for all sources. Relative paths are resolved from the working
+directory; `~` is expanded. Profiles are complete rule lists, with no automatic
+vehicle detection, inheritance or merging. Restart the Dashboard to load a changed
+profile and inspect `/api/config` to confirm the selected rules. `--thresholds`
+belongs to the Dashboard CLI, not to Uvicorn's CLI. No ArduPilot parameters are
+read or changed by selecting this profile.
+
 The severity palette is:
 
 | State | Use |

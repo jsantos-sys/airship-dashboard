@@ -266,6 +266,10 @@ body.layout-editing .drag-handle { border-color: var(--line); color: var(--airsh
 .map-shell { position: relative; height: calc(100% - 50px); min-height: 420px; border-radius: 12px; overflow: hidden; background: linear-gradient(145deg, #edf6fb, #f8fbfd 65%); border: 1px solid #dce8f0; }
 .navigation-map-shell { min-height: 555px; }
 .route-map { width: 100%; height: 100%; display: block; }
+.map-scale { pointer-events: none; }
+.map-scale rect { fill: #fff; fill-opacity: 0.85; stroke: #dce8f0; stroke-width: 1; }
+.map-scale path { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.map-scale text { fill: var(--muted); font-size: 10px; font-weight: 700; }
 .map-grid line { stroke: #d6e5ee; stroke-width: 1; }
 .map-grid .major { stroke: #c7dce8; stroke-width: 1.2; }
 .route-path { fill: none; stroke: #adbdc8; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 3 10; opacity: 0.68; }

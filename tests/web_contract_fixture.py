@@ -62,6 +62,11 @@ async def contracts():
         await until(lambda: app.state.runtime.consumer.done())
         await tick(app, clock)
         samples["error"] = await capture(app)
+    sitl, clock, _ = application(thresholds_path=Path(__file__).resolve().parents[1] / "config" / "thresholds_sitl.yaml")
+    async with sitl.router.lifespan_context(sitl):
+        await push(sitl, clock, "HEARTBEAT")
+        await push(sitl, clock, "SYS_STATUS", voltage_battery=12600, battery_remaining=100)
+        samples["sitl"] = await capture(sitl)
     demo = create_app(Settings(source="demo"))
     async with demo.router.lifespan_context(demo):
         samples["demo"] = await capture(demo)

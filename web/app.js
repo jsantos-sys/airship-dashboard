@@ -404,27 +404,46 @@ function routeProjection(route, width, height, margin = 55) {
   if (!route.length) return { points: [], project: () => null };
   const lats = route.map(point => point.latitude);
   const lons = route.map(point => point.longitude);
-  let minLat = Math.min(...lats);
-  let maxLat = Math.max(...lats);
-  let minLon = Math.min(...lons);
-  let maxLon = Math.max(...lons);
-  if (maxLat - minLat < 1e-7) { minLat -= 0.001; maxLat += 0.001; }
-  if (maxLon - minLon < 1e-7) { minLon -= 0.001; maxLon += 0.001; }
+  const minLat = Math.min(...lats);
+  const maxLat = Math.max(...lats);
+  const minLon = Math.min(...lons);
+  const maxLon = Math.max(...lons);
   const latitudeCentre = (minLat + maxLat) / 2;
+  const longitudeCentre = (minLon + maxLon) / 2;
   const cosLat = Math.max(1e-6, Math.cos(latitudeCentre * Math.PI / 180));
-  const rangeX = (maxLon - minLon) * cosLat;
-  const rangeY = maxLat - minLat;
-  const scale = Math.min((width - margin * 2) / rangeX, (height - margin * 2) / rangeY);
-  const usedWidth = rangeX * scale;
-  const usedHeight = rangeY * scale;
-  const xOffset = (width - usedWidth) / 2;
-  const yOffset = (height - usedHeight) / 2;
+  // Local metric projection, using the same approximation as the 3D view.
+  // A 20 m minimum FULL span in each axis keeps centimetre jitter small.
+  // One common scale preserves metres equally on both horizontal axes.
+  const metresPerLatitudeDegree = 111320;
+  const metresPerLongitudeDegree = metresPerLatitudeDegree * cosLat;
+  const rangeXM = Math.max(20, (maxLon - minLon) * metresPerLongitudeDegree);
+  const rangeYM = Math.max(20, (maxLat - minLat) * metresPerLatitudeDegree);
+  const pixelsPerMetre = Math.min((width - margin * 2) / rangeXM, (height - margin * 2) / rangeYM);
   const project = point => validCoordinates(point) ? ({
-    x: xOffset + (point.longitude - minLon) * cosLat * scale,
-    y: height - (yOffset + (point.latitude - minLat) * scale),
+    x: width / 2 + (point.longitude - longitudeCentre) * metresPerLongitudeDegree * pixelsPerMetre,
+    y: height / 2 - (point.latitude - latitudeCentre) * metresPerLatitudeDegree * pixelsPerMetre,
     altitude: numeric(point.altitude_m), elapsed: numeric(point.elapsed_s), segment: point.segment,
   }) : null;
-  return { points: route.map(project), project, minLat, maxLat, minLon, maxLon };
+  return { points: route.map(project), project, minLat, maxLat, minLon, maxLon,
+    rangeXM, rangeYM, pixelsPerMetre };
+}
+
+function updateMapScale(prefix, projection, width) {
+  const indicator = document.getElementById(`${prefix}-map-scale`);
+  if (!indicator) return;
+  const available = numeric(projection.pixelsPerMetre) !== null && projection.pixelsPerMetre > 0;
+  indicator.style.visibility = available ? 'visible' : 'hidden';
+  if (!available) { setText(`${prefix}-scale-label`, 'N/A'); return; }
+  // Pick a readable 1/2/5 distance fitting at most 120 SVG units. The bar is
+  // inside the map's viewBox, so it scales with the route when resized.
+  const maximumMetres = 120 / projection.pixelsPerMetre;
+  const magnitude = 10 ** Math.floor(Math.log10(maximumMetres));
+  const metres = ([5, 2, 1].find(value => value * magnitude <= maximumMetres) ?? 1) * magnitude;
+  const barWidth = metres * projection.pixelsPerMetre;
+  indicator.setAttribute('transform', `translate(${width - 24} 48)`);
+  indicator.setAttribute('aria-label', `Map scale: ${metres} metres`);
+  document.getElementById(`${prefix}-scale-bar`)?.setAttribute('d', `M ${-barWidth} -4 V 4 M ${-barWidth} 0 H 0 M 0 -4 V 4`);
+  setText(`${prefix}-scale-label`, `${number(metres, metres < 1 ? Math.ceil(-Math.log10(metres)) : 0)} m`);
 }
 
 function validCoordinates(point) {
@@ -463,6 +482,7 @@ function updateRouteMaps(frame) {
         if (projection.points[0]) home.setAttribute('transform', `translate(${projection.points[0].x} ${projection.points[0].y})`);
       }
     }
+    updateMapScale(prefix, projection, width);
     const completed = projection.points.slice(0, currentIndex + 1);
     const completedPath = document.getElementById(`${prefix}-route-complete`);
     if (completedPath) completedPath.setAttribute('d', pathFromPoints(completed));
@@ -1038,8 +1058,11 @@ function renderThresholds() {
   container.innerHTML = rules.map(rule => {
     const unit = rule.unit ? ` ${rule.unit}` : '';
     let limit = '';
-    if (rule.comparison === 'below') limit = `Warning < ${rule.warning}${unit}; critical < ${rule.critical}${unit}`;
-    else if (rule.comparison === 'above' || rule.comparison === 'absolute_above') limit = `Warning > ${rule.warning}${unit}; critical > ${rule.critical}${unit}`;
+    if (['below', 'above', 'absolute_above'].includes(rule.comparison)) {
+      const operator = rule.comparison === 'below' ? '<' : '>';
+      const critical = rule.critical == null ? 'critical not configured' : `critical ${operator} ${rule.critical}${unit}`;
+      limit = `Warning ${operator} ${rule.warning}${unit}; ${critical}`;
+    }
     else if (rule.comparison === 'is_false') limit = 'Warning when false';
     return `<div class="threshold-row"><strong>${escapeHtml(rule.title)}</strong><span>${escapeHtml(rule.subsystem)}</span><span class="threshold-limit">${escapeHtml(limit)}</span><span>${escapeHtml(rule.recommendation)}</span></div>`;
   }).join('') || '<div class="condition-empty">No threshold rules loaded</div>';

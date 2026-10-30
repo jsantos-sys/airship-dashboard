@@ -412,6 +412,8 @@ def _parse_arguments() -> argparse.Namespace:
     parser.add_argument("--source", choices=["demo", "rosbag", "mavlink"])
     parser.add_argument("--bag-dir", type=Path, help="Directory containing metadata.yaml and the .db3 file.")
     parser.add_argument("--metadata", type=Path, help="Optional metadata.yaml path for demo inventory.")
+    parser.add_argument("--thresholds", type=Path,
+                        help="Threshold YAML file (default: config/thresholds.yaml).")
     parser.add_argument("--host")
     parser.add_argument("--port", type=int)
     parser.add_argument("--sample-hz", type=float)
@@ -431,6 +433,8 @@ def run() -> None:
         settings.bag_dir = args.bag_dir.resolve()
     if args.metadata:
         settings.metadata_path = args.metadata.resolve()
+    if args.thresholds is not None:
+        settings.thresholds_path = args.thresholds.expanduser().resolve()
     for name in ("source", "host", "port", "sample_hz", "playback_speed", "battery_capacity_wh", "ros_store"):
         if getattr(args, name) is not None:
             setattr(settings, name, getattr(args, name))

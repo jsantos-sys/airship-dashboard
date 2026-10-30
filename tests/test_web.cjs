@@ -102,6 +102,30 @@ test('mode comes from capabilities; live controls and exports are unavailable', 
   assert.match(h.nodes.get('source-label').textContent, /LIVE/);
 });
 
+test('SITL critical null is displayed as not configured, using actual API rules', () => {
+  const h = harness(fixtures.sitl); h.configure(); h.run('renderThresholds()');
+  const rules = fixtures.sitl.config.rules;
+  const voltage = rules.find(rule => rule.id === 'battery_voltage_low');
+  assert.equal(voltage.warning, 10.5);
+  assert.equal(voltage.critical, null);
+  assert.match(h.nodes.get('threshold-table').innerHTML, /Warning &lt; 10.5 V; critical not configured/);
+  assert.doesNotMatch(h.nodes.get('threshold-table').innerHTML, /critical &lt; null|critical &lt; undefined/);
+});
+
+test('configured global critical thresholds keep their previous presentation', () => {
+  const h = harness(fixtures.demo); h.configure(); h.run('renderThresholds()');
+  assert.match(h.nodes.get('threshold-table').innerHTML, /Warning &lt; 22.5 V; critical &lt; 21.5 V/);
+});
+
+test('an explicit numeric zero critical limit is not treated as unconfigured', () => {
+  const sample = clone(fixtures.sitl);
+  sample.config.rules = [sample.config.rules.find(rule => rule.id === 'battery_voltage_low')];
+  sample.config.rules[0].critical = 0;
+  const h = harness(sample); h.configure(); h.run('renderThresholds()');
+  assert.match(h.nodes.get('threshold-table').innerHTML, /critical &lt; 0 V/);
+  assert.doesNotMatch(h.nodes.get('threshold-table').innerHTML, /not configured/);
+});
+
 test('waiting without any frame remains live and does not call playback/latest or invent history', async () => {
   const h = harness(); await h.run('initialiseData()'); h.flush();
   assert.equal(h.state.localMode, false); assert.equal(h.state.frame, null);
@@ -267,6 +291,124 @@ test('route keeps coordinate pairs, breaks segments, and refreshes projections a
   sample.route = [{ latitude: 3, longitude: 3, altitude_m: 0, elapsed_s: 2, segment: 2 }, { latitude: 4, longitude: 4, altitude_m: 0, elapsed_s: 3, segment: 2 }];
   await h.run('refreshLive()');
   assert.equal(h.state.mapProjection.get('overview').minLat, 3);
+});
+
+function closeTo(actual, expected, tolerance = 1e-6) {
+  assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} differs from ${expected}`);
+}
+
+test('centimetre position jitter uses centred minimum 20 m spans and remains subpixel', () => {
+  const h = harness();
+  const route = [
+    { latitude: -35.3632622, longitude: 149.1652373, altitude_m: 584.09, elapsed_s: 1, segment: 1 },
+    { latitude: -35.3632620, longitude: 149.1652375, altitude_m: 584.09, elapsed_s: 2, segment: 2 },
+  ];
+  const original = clone(route);
+  h.context.routeInput = route;
+  for (const [width, height] of [[900, 520], [1000, 620]]) {
+    const projection = h.run(`routeProjection(routeInput, ${width}, ${height})`);
+    assert.equal(projection.rangeXM, 20);
+    assert.equal(projection.rangeYM, 20);
+    const [a, b] = projection.points;
+    assert.ok(Math.abs(b.x - a.x) < 1 && Math.abs(b.y - a.y) < 1);
+    closeTo((a.x + b.x) / 2, width / 2);
+    closeTo((a.y + b.y) / 2, height / 2);
+    assert.deepEqual(Array.from(projection.points, point => point.segment), [1, 2]);
+    assert.equal((h.run('pathFromPoints(routeProjection(routeInput,900,520).points)').match(/M /g) || []).length, 2);
+  }
+  assert.deepEqual(route, original); // Projection never edits canonical route data.
+});
+
+test('one stationary point at valid zero coordinates remains centred with finite scale', () => {
+  const h = harness();
+  const projection = h.run('routeProjection([{latitude:0,longitude:0,altitude_m:0,elapsed_s:0}],900,520)');
+  assert.equal(projection.rangeXM, 20);
+  assert.equal(projection.rangeYM, 20);
+  assert.equal(projection.points[0].x, 450);
+  assert.equal(projection.points[0].y, 260);
+  assert.ok(Number.isFinite(projection.pixelsPerMetre) && projection.pixelsPerMetre > 0);
+});
+
+test('equal east/north distances have equal screen lengths in a rectangular map', () => {
+  const h = harness();
+  h.context.square = [
+    { latitude: 0, longitude: 0 },
+    { latitude: 0, longitude: 10 / 111320 },
+    { latitude: 10 / 111320, longitude: 10 / 111320 },
+    { latitude: 10 / 111320, longitude: 0 },
+  ];
+  for (const [width, height] of [[900, 520], [1000, 620]]) {
+    const p = h.run(`routeProjection(square,${width},${height})`);
+    const east = Math.hypot(p.points[1].x - p.points[0].x, p.points[1].y - p.points[0].y);
+    const north = Math.hypot(p.points[3].x - p.points[0].x, p.points[3].y - p.points[0].y);
+    closeTo(east, north);
+    closeTo(east, 10 * p.pixelsPerMetre);
+  }
+});
+
+test('large tracks preserve the previous projection geometry and fit within margins', () => {
+  const h = harness();
+  const route = [
+    { latitude: 38.0, longitude: -9.0 },
+    { latitude: 38.003, longitude: -8.995 },
+    { latitude: 38.001, longitude: -8.996 },
+  ];
+  h.context.routeInput = route;
+  // Reference the previous degree-based projection, independently of the new
+  // metric-centred implementation; both real spans are comfortably above 20 m.
+  const minLat = 38.0, maxLat = 38.003, minLon = -9.0, maxLon = -8.995;
+  const cosLat = Math.cos((minLat + maxLat) / 2 * Math.PI / 180);
+  const dx = (maxLon - minLon) * cosLat, dy = maxLat - minLat;
+  for (const [width, height] of [[900, 520], [1000, 620]]) {
+    const p = h.run(`routeProjection(routeInput,${width},${height})`);
+    const oldScale = Math.min((width - 110) / dx, (height - 110) / dy);
+    closeTo(p.rangeXM, dx * 111320);
+    closeTo(p.rangeYM, dy * 111320);
+    route.forEach((point, index) => {
+      const oldX = (width - dx * oldScale) / 2 + (point.longitude - minLon) * cosLat * oldScale;
+      const oldY = height - ((height - dy * oldScale) / 2 + (point.latitude - minLat) * oldScale);
+      closeTo(p.points[index].x, oldX);
+      closeTo(p.points[index].y, oldY);
+      assert.ok(p.points[index].x >= 55 - 1e-6 && p.points[index].x <= width - 55 + 1e-6);
+      assert.ok(p.points[index].y >= 55 - 1e-6 && p.points[index].y <= height - 55 + 1e-6);
+    });
+  }
+});
+
+test('a long straight track floors only the narrow axis and keeps uniform scale', () => {
+  const h = harness();
+  const p = h.run('routeProjection([{latitude:0,longitude:0},{latitude:1000/111320,longitude:0}],900,520)');
+  assert.equal(p.rangeXM, 20);
+  closeTo(p.rangeYM, 1000);
+  closeTo(p.points[0].x, 450);
+  closeTo(p.points[1].x, 450);
+  closeTo(Math.abs(p.points[1].y - p.points[0].y), 410);
+});
+
+test('physical scale bars match the projected metre scale and hide with no valid points', () => {
+  const h = harness();
+  for (const route of [
+    [{ latitude: 0, longitude: 0 }],
+    [{ latitude: 0, longitude: 0 }, { latitude: 0.03, longitude: 0.04 }],
+  ]) {
+    h.context.routeInput = route;
+    h.run('state.route = routeInput; state.mapProjection.clear(); updateRouteMaps(emptyFrame())');
+    for (const prefix of ['overview', 'navigation']) {
+      const label = h.nodes.get(`${prefix}-scale-label`).textContent;
+      assert.match(label, /^\d+(\.\d+)? m$/);
+      const metres = parseFloat(label);
+      const bar = h.nodes.get(`${prefix}-scale-bar`).getAttribute('d');
+      const length = -Number(bar.match(/^M (-?[\d.]+) -4/)[1]);
+      assert.ok(length > 0 && length <= 120 + 1e-6);
+      closeTo(length, metres * h.state.mapProjection.get(prefix).pixelsPerMetre);
+      assert.equal(h.nodes.get(`${prefix}-map-scale`).style.visibility, 'visible');
+    }
+  }
+  h.run('state.route = []; state.mapProjection.clear(); updateRouteMaps(emptyFrame())');
+  for (const prefix of ['overview', 'navigation']) {
+    assert.equal(h.nodes.get(`${prefix}-map-scale`).style.visibility, 'hidden');
+    assert.equal(h.nodes.get(`${prefix}-scale-label`).textContent, 'N/A');
+  }
 });
 
 test('every WS publication can extend the route within the advertised retained window', () => {
