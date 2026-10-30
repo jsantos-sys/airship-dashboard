@@ -1,6 +1,8 @@
 """Bounded playback fan-out using ASGI doubles, without network sockets/SITL."""
 
 import asyncio
+import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -113,6 +115,120 @@ def test_cancelled_playback_handler_cleans_up_sender(playback_app):
         assert_no_background_tasks()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("playback interrupted"), NotImplementedError()],
+                         ids=["with-message", "empty-message"])
+def test_playback_failure_is_logged_visible_and_cleaned_up(playback_app, failure, monkeypatch, caplog):
+    async def scenario():
+        app = playback_app
+        fail_next = asyncio.Event()
+        advance = app.state.controller.advance
+
+        async def failing_advance():
+            if fail_next.is_set():
+                private_local = "playback-local-must-not-appear-in-api"
+                raise failure
+            await advance()
+
+        monkeypatch.setattr(app.state.controller, "advance", failing_advance)
+        client = Socket(app, block_sends=True)
+        async with app.router.lifespan_context(app):
+            task = app.state.playback_task
+            manager = app.state.manager
+            assert (await client.open())["type"] == "websocket.accept"
+            await asyncio.wait_for(client.send_started.wait(), 2)
+            sender = next(iter(manager._clients.values())).sender
+            assert (await request(app, "/api/health"))[1]["status"] == "ok"
+            fail_next.set()
+            await until(task.done)
+            # The supervisor handles the exception before the task finishes.
+            assert not task.cancelled() and task.exception() is None
+            expected = f"Playback failed: {type(failure).__name__}"
+            if str(failure):
+                expected += f": {failure}"
+            status, health = await request(app, "/api/health")
+            assert status == 200
+            assert health == {"status": "error", "source": app.state.settings.source,
+                              "frames": len(app.state.session.frames), "clients": 1,
+                              "error": expected}
+            assert app.state.playback_error == expected
+            assert "Traceback" not in json.dumps(health)
+            assert "playback-local-must-not-appear-in-api" not in json.dumps(health)
+            # Playback commands retain their contract and cannot hide a failure.
+            for action in ("pause", "play"):
+                assert (await request(app, "/api/playback", method="POST",
+                                      body={"action": action}))[0] == 200
+                assert (await request(app, "/api/health"))[1]["error"] == expected
+
+        await asyncio.wait_for(client.task, 2)
+        assert sender.done() and not manager.connections
+        assert_no_background_tasks()
+
+        # A fresh lifespan resets the error and starts a new working task.
+        fail_next.clear()
+        index = app.state.controller.index
+        async with app.router.lifespan_context(app):
+            restarted = app.state.playback_task
+            assert restarted is not task and app.state.playback_error is None
+            await until(lambda: app.state.controller.index > index)
+            status, health = await request(app, "/api/health")
+            assert status == 200 and health["status"] == "ok"
+            assert set(health) == {"status", "source", "frames", "clients"}
+            assert not restarted.done()
+        assert restarted.cancelled()
+        assert_no_background_tasks()
+
+    with caplog.at_level(logging.ERROR, logger="airship_dashboard.main"):
+        asyncio.run(scenario())
+    records = [record for record in caplog.records if record.name == "airship_dashboard.main"]
+    assert len(records) == 1
+    assert type(failure).__name__ in records[0].getMessage()
+    assert records[0].exc_info[1] is failure and records[0].exc_info[2] is not None
+    assert "Traceback (most recent call last)" in caplog.text
+    assert "playback_loop" in caplog.text and "failing_advance" in caplog.text
+    if str(failure):
+        assert str(failure) in records[0].getMessage()
+
+
+@pytest.mark.parametrize("state", ["playing", "paused", "end", "empty"])
+def test_normal_playback_states_and_shutdown_are_not_failures(playback_app, state, monkeypatch, caplog):
+    async def scenario():
+        app = playback_app
+        controller = app.state.controller
+        if state == "paused":
+            await controller.command("pause")
+        elif state == "end":
+            await controller.command("loop", False)
+            await controller.command("seek", 100)
+        elif state == "empty":
+            app.state.session.frames.clear()
+            controller.frame_count = 0
+        snapshot = controller.snapshot
+        calls = 0
+
+        async def observed_snapshot(frames):
+            nonlocal calls
+            calls += 1
+            return await snapshot(frames)
+
+        monkeypatch.setattr(controller, "snapshot", observed_snapshot)
+        async with app.router.lifespan_context(app):
+            task = app.state.playback_task
+            await until(lambda: calls >= 2)
+            assert not task.done() and app.state.playback_error is None
+            if state in {"paused", "end"}:
+                assert not controller.playing
+            status, health = await request(app, "/api/health")
+            assert status == 200 and health["status"] == "ok"
+            assert set(health) == {"status", "source", "frames", "clients"}
+        assert task.cancelled() and app.state.playback_error is None
+        assert not app.state.manager.connections
+        assert_no_background_tasks()
+
+    with caplog.at_level(logging.ERROR, logger="airship_dashboard.main"):
+        asyncio.run(scenario())
+    assert not [record for record in caplog.records if record.name == "airship_dashboard.main"]
 
 
 class GatedClient:

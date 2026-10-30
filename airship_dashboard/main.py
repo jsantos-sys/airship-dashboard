@@ -6,6 +6,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +21,12 @@ from .models import PlaybackCommand, TelemetryFrame
 from .live_runtime import (LiveConnectionManager, LiveRuntime, incident_payload, live_status,
                            retained_interval)
 from .live_session import LiveDashboardSession
-from .mavlink_receiver import MavlinkUdpReceiver
+from .mavlink_receiver import MavlinkUdpReceiver, error_summary
 from .reporting import build_pdf_report
 from .session import DashboardSession, PlaybackController
+
+
+logger = logging.getLogger(__name__)
 
 
 class ConnectionManager(LiveConnectionManager):
@@ -66,6 +70,15 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
                 delay = 0.25
             await asyncio.sleep(delay)
 
+    async def supervised_playback() -> None:
+        try:
+            await playback_loop()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            app.state.playback_error = f"Playback failed: {error_summary(exc)}"
+            logger.exception("%s", app.state.playback_error)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal manager
@@ -85,7 +98,9 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
         # A closed manager is single-use; repeated lifespans need fresh senders.
         manager = ConnectionManager()
         app.state.manager = manager
-        task = asyncio.create_task(playback_loop(), name="airship-playback")
+        app.state.playback_error = None
+        task = asyncio.create_task(supervised_playback(), name="airship-playback")
+        app.state.playback_task = task
         try:
             yield
         finally:
@@ -111,6 +126,8 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
     app.state.controller = controller
     app.state.manager = manager
     app.state.runtime = None
+    app.state.playback_error = None
+    app.state.playback_task = None
 
     def live_runtime() -> LiveRuntime:
         runtime = app.state.runtime
@@ -144,12 +161,15 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
                 "websocket": {"dropped_updates": runtime.manager.dropped_updates,
                               "send_timeouts": runtime.manager.send_timeouts},
             }
-        return {
-            "status": "ok",
+        result = {
+            "status": "error" if app.state.playback_error is not None else "ok",
             "source": settings.source,
             "frames": len(session.frames),
             "clients": len(manager.connections),
         }
+        if app.state.playback_error is not None:
+            result["error"] = app.state.playback_error
+        return result
 
     @app.get("/api/config")
     async def configuration() -> dict[str, Any]:
