@@ -25,35 +25,16 @@ from .reporting import build_pdf_report
 from .session import DashboardSession, PlaybackController
 
 
-class ConnectionManager:
-    """Maintain connected dashboard clients and broadcast telemetry updates."""
+class ConnectionManager(LiveConnectionManager):
+    """Reuse bounded, ordered per-client senders for playback.
 
-    def __init__(self) -> None:
-        self.connections: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
-
-    async def connect(self, websocket: WebSocket) -> None:
-        await websocket.accept()
-        async with self._lock:
-            self.connections.add(websocket)
-
-    async def disconnect(self, websocket: WebSocket) -> None:
-        async with self._lock:
-            self.connections.discard(websocket)
+    Keep playback's async broadcast interface, but only enqueue here. Each
+    client retains at most two pending messages and one in-flight send by
+    default; old pending updates are dropped and a blocked send times out.
+    """
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
-        async with self._lock:
-            targets = list(self.connections)
-        stale: list[WebSocket] = []
-        for websocket in targets:
-            try:
-                await websocket.send_json(payload)
-            except Exception:  # noqa: BLE001 - failed clients are removed below.
-                stale.append(websocket)
-        if stale:
-            async with self._lock:
-                for websocket in stale:
-                    self.connections.discard(websocket)
+        super().broadcast(payload)
 
 
 def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpReceiver,
@@ -87,6 +68,7 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal manager
         if is_live:
             live_manager = LiveConnectionManager()
             runtime = LiveRuntime(settings, live_manager, receiver_factory=receiver_factory,
@@ -100,6 +82,9 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
             finally:
                 await runtime.close()
             return
+        # A closed manager is single-use; repeated lifespans need fresh senders.
+        manager = ConnectionManager()
+        app.state.manager = manager
         task = asyncio.create_task(playback_loop(), name="airship-playback")
         try:
             yield
@@ -109,6 +94,8 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
                 await task
             except asyncio.CancelledError:
                 pass
+            finally:
+                await manager.close()
 
     app = FastAPI(
         title="AIRSHIP Telemetry Dashboard API",
@@ -352,12 +339,12 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
             finally:
                 await live_manager.disconnect(websocket)
             return
-        await manager.connect(websocket)
         try:
+            await manager.connect(websocket)
             frame = await controller.current_frame(session.frames)
             status = await controller.snapshot(session.frames)
             if frame is not None:
-                await websocket.send_json(
+                manager.offer(websocket,
                     {
                         "type": "telemetry",
                         "frame": frame.model_dump(mode="json"),
@@ -369,10 +356,12 @@ def create_app(settings: Settings | None = None, *, receiver_factory=MavlinkUdpR
                 # immediate and leaves room for future per-client control messages.
                 message = await websocket.receive_json()
                 if message.get("type") == "ping":
-                    await websocket.send_json({"type": "pong"})
+                    manager.offer(websocket, {"type": "pong"})
         except WebSocketDisconnect:
-            await manager.disconnect(websocket)
+            pass
         except Exception:
+            pass
+        finally:
             await manager.disconnect(websocket)
 
     assets_dir = settings.web_dir / "assets"
