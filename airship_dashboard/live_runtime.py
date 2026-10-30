@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
+import logging
 import math
 from typing import Any
 
@@ -21,6 +22,9 @@ from .live_session import LiveDashboardSession, LiveSnapshot, TrajectorySample
 from .mavlink_receiver import MavlinkUdpReceiver, error_summary
 from .models import TelemetryFrame
 from .thresholds import IncidentRecord, load_rules
+
+
+logger = logging.getLogger(__name__)
 
 
 def incident_payload(record: IncidentRecord) -> dict[str, Any]:
@@ -240,7 +244,8 @@ class LiveRuntime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self.session.fail(f"Live publication failed: {exc}")
+            logger.exception("Live publication failed")
+            self.session.fail(f"Live publication failed: {error_summary(exc)}")
             # Acquisition is no longer useful without a working publisher.
             if self.consumer is not None:
                 self.consumer.cancel()
