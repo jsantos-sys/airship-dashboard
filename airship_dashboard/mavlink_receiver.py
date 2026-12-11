@@ -101,7 +101,8 @@ def _load_dialect() -> Any:
     except ImportError as exc:
         raise ReceiverError(
             "MAVLink UDP reception requires the optional 'pymavlink' dependency "
-            "from the project's 'mavlink' extra; nothing was installed."
+            "from the project's 'mavlink' extra. From the Dashboard checkout, run "
+            'python -m pip install -e ".[mavlink]" in this Python environment.'
         ) from exc
     return ardupilotmega
 

@@ -1,102 +1,98 @@
-# Airship Dashboard — SITL demonstration setup
+# ArduCopter SITL demonstration
 
-This guide describes the tested local development layout on Pop!_OS and the commands required to start ArduCopter SITL, MAVProxy, the Airship Dashboard and an automated square-flight demonstration. The dashboard is a **passive telemetry viewer**, whilst the separate Python script sends flight commands **for SITL use only**.
+The Dashboard receives telemetry passively. The separate square-flight script
+sends commands and is for **local ArduCopter SITL only**.
 
-## Local paths and UDP ports
+## Prerequisites
 
-- Dashboard project: `~/Projects/work/airship-dashboard`
-- ArduPilot checkout: `~/Projects/work/simulation/ardupilot`
-- Dashboard Python environment: `<dashboard>/.venv`
-- Existing pymavlink environment: `~/venv-ardupilot/lib/python3.12/site-packages`
-- UDP `127.0.0.1:14550`: MAVProxy → Dashboard (passive receiver)
-- UDP `127.0.0.1:14551`: MAVProxy ↔ automated demonstration script
-- HTTP `127.0.0.1:8001`: Dashboard web interface
+- On Linux, prepare an ArduPilot checkout, initialise its submodules and install
+  its build and Python prerequisites. Use a checkout whose `sim_vehicle.py`
+  supports `--no-extra-ports`. Follow the
+  [upstream ArduPilot Linux setup guide](https://ardupilot.org/dev/docs/setting-up-sitl-on-linux.html).
+- Install MAVProxy and make `mavproxy.py` available in your SITL terminal. The
+  default launcher uses the console and map, which require a graphical session
+  and MAVProxy's GUI dependencies. Use `--headless` for the terminal console
+  without the graphical map and console windows.
+  [MAVProxy installation guide](https://ardupilot.org/mavproxy/docs/getting_started/download_and_installation.html)
+- Set up the [Dashboard Python environment](../README.md#install-on-linux),
+  then install its MAVLink extra with `python -m pip install -e ".[mavlink]"`.
+  Keep the Dashboard environment separate from ArduPilot's tools environment.
+- On Windows, use the same WSL 2 distribution for SITL, the Dashboard and the
+  flight script so that they share the Linux loopback interface.
 
-**Important:** The additional MAVProxy output is configured by `scripts/start_sitl_demo.sh` at startup. You no longer have to type `output add 127.0.0.1:14551` in MAVProxy when using the launcher.
+| Address | Purpose |
+| --- | --- |
+| UDP `127.0.0.1:14550` | MAVProxy to Dashboard |
+| UDP `127.0.0.1:14551` | MAVProxy and the separate square-flight script |
+| HTTP `127.0.0.1:8001` | Dashboard in the browser |
 
-## 1. Start SITL and MAVProxy — Terminal 1
+## Start SITL and MAVProxy
 
-From the Dashboard project directory:
-
-```bash
-bash scripts/start_sitl_demo.sh
-```
-
-The launcher changes to the ArduPilot checkout and starts ArduCopter with MAVProxy's console and map. Keep this terminal and the MAVProxy windows open. Wait for a `STABILIZE>` or similar flight-mode prompt and the vehicle heartbeat.
-
-To verify both UDP routes in the MAVProxy console:
-
-```text
-output
-```
-
-Expected output includes `127.0.0.1:14550` and `127.0.0.1:14551`. If SITL was launched manually without this script, add the missing route with `output add 127.0.0.1:14551`.
-
-## 2. Start the Airship Dashboard — Terminal 2
+In the first terminal, activate the environment prescribed by your ArduPilot
+setup, if it uses one. From the Dashboard checkout, run:
 
 ```bash
-cd ~/Projects/work/airship-dashboard
+ARDUPILOT_DIR="/path/to/ardupilot" bash scripts/start_sitl_demo.sh
+```
+
+Replace `/path/to/ardupilot` with the checkout root. If `ARDUPILOT_DIR` is
+unset, the launcher looks for `sim_vehicle.py` on `PATH` and resolves it to
+its checkout. Set `MAVPROXY_CMD` to a MAVProxy executable path or name if you
+need to select a different installation. To run without GUI windows, append
+`--headless`.
+
+The launcher configures both loopback outputs explicitly. Keep the terminal
+open and wait for a flight-mode prompt and an autopilot heartbeat. Enter
+`output` in MAVProxy to confirm that both addresses are listed.
+
+## Start the Dashboard
+
+In a second terminal, from the Dashboard checkout:
+
+```bash
 source .venv/bin/activate
-PYTHONPATH="$HOME/venv-ardupilot/lib/python3.12/site-packages" \
-python -m airship_dashboard.main --source mavlink --host 127.0.0.1 --port 8001 --thresholds config/thresholds_sitl.yaml
+python -m airship_dashboard.main --source mavlink --host 127.0.0.1 --port 8001 \
+  --thresholds config/thresholds_sitl.yaml
 ```
 
-Open <http://127.0.0.1:8001> in your browser. Look for `LIVE`, `BACKEND RUNNING`, `UDP RECEIVER LISTENING`, `AIRCRAFT CONNECTED` and `WEBSOCKET OPEN`.
+Open <http://127.0.0.1:8001> and look for LIVE, BACKEND RUNNING, UDP RECEIVER
+LISTENING, AIRCRAFT CONNECTED and WEBSOCKET OPEN. The SITL threshold profile
+applies a Dashboard voltage warning below 10.5 V. It leaves autopilot parameters
+and failsafe settings untouched.
 
-If you see `ModuleNotFoundError: No module named 'pymavlink'`, make sure the entire `PYTHONPATH=... python ...` command was entered as shown. The local Python version used in this setup is 3.12.
+## Run the automatic square flight
 
-## 3. Run the automatic flight — Terminal 3
+Confirm the simulator is landed, stationary and disarmed. Keep MAVProxy and
+the Dashboard visible while the script runs. Use only the local SITL instance.
 
-**Before running:** Verify that the SITL aircraft is landed, `DISARMED`, and stationary. Keep the map and the Dashboard visible. Use this script **only** against the local SITL simulator, never a real aircraft.
+In a third terminal, from the Dashboard checkout:
 
 ```bash
-cd ~/Projects/work/airship-dashboard
-PYTHONPATH="$HOME/venv-ardupilot/lib/python3.12/site-packages" \
-.venv/bin/python scripts/sitl_square_demo.py --execute
+source .venv/bin/activate
+python scripts/sitl_square_demo.py --execute
 ```
 
-Planned mission:
+The script selects GUIDED, arms and takes off to 15 m, then turns 360° in four
+90° steps. It flies a 100 m square in local NED coordinates, reaching 23 m at
+the north corner, 25 m at the east corner and 20 m at the south corner before
+returning to the starting coordinates at 15 m. It selects LAND and waits for
+disarm. Completion depends on the simulator accepting the commands and reaching
+the requested positions. Validate the demonstration against the SITL build in
+use.
 
-1. Change to `GUIDED`, arm and take off to 15 m.
-2. Turn 360° on the spot in four 90° steps.
-3. Fly 100 m north whilst climbing progressively to 23 m.
-4. Fly 100 m east whilst climbing to 25 m.
-5. Fly 100 m south, descending to 20 m.
-6. Fly 100 m west, returning to the starting coordinates at 15 m.
-7. Switch to `LAND`, touch down and disarm.
+Wait for DISARMED in MAVProxy and the Dashboard before stopping SITL. If the
+script aborts whilst armed, it attempts to request LAND. Check the simulator's
+actual state immediately in MAVProxy. Use `mode LAND` in MAVProxy if manual
+recovery is needed in SITL. Stop the Dashboard with Ctrl+C.
 
-The mission uses local NED positions; the nominal ground track is a 100 m × 100 m square. Its completion depends on the autopilot accepting each command and reaching the requested positions. This script has **not yet been flight-validated on this particular SITL build**; supervise its first execution.
-
-**Landing behaviour:** The script uses `LAND` at the final starting coordinates, rather than `AUTO RTL`, which previously failed because no mission landing sequence was configured.
-
-## 4. Stop and recover
-
-- Normal completion: wait for `DISARMED` on MAVProxy and the Dashboard.
-- If the demonstration reports an error, it attempts to request `LAND`; **check MAVProxy immediately** because an attempted command is not proof of successful landing.
-- To land manually whilst airborne, enter `mode LAND` in the MAVProxy console.
-- Stop the Dashboard with `Ctrl+C` in Terminal 2; stop SITL only after the aircraft is on the ground.
-
-## 5. Suggested visual checks and report evidence
-
-Capture the Dashboard and MAVProxy during take-off, the 360° turn, each square side, landing, and final `DISARMED` state. Compare flight mode, relative altitude, horizontal speed, roll, pitch, yaw, GPS track and battery percentage. Record any widget that remains blank, stale or incorrect. The purpose is a demonstrable UI, not validation of flight safety.
-
-## 6. Battery alerts and safety demonstrations (separate tests)
-
-Keep battery alerts, critical-battery behaviour, link loss, and failsafe response as **separate SITL scenarios**, after the standard flight succeeds. The Dashboard's `config/thresholds_sitl.yaml` alert limits are monitoring rules and do **not** change ArduPilot's battery failsafe settings. Do not disable arming checks or real autopilot protections to make a visual demonstration work.
-
-## 7. Troubleshooting
+## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| `No autopilot HEARTBEAT received` | In MAVProxy run `output`; confirm the `14551` route; start SITL with `scripts/start_sitl_demo.sh`. |
-| Dashboard shows `UDP RECEIVER LISTENING` but no aircraft | Check the MAVProxy `14550` output and that SITL is sending HEARTBEAT. |
-| `pymavlink` import error | Use the documented Python 3.12 `PYTHONPATH` prefix. |
-| `ARMED`, then immediately `DISARMED` | Investigate MAVProxy pre-arm messages and the interval before take-off. |
-| `AUTO RTL failed: No landing sequence found` | The demo deliberately uses `LAND`, not `AUTO RTL`. |
-| No visible ground track | Inspect `LOCAL_POSITION_NED` and `GLOBAL_POSITION_INT` in MAVProxy, then compare against the Dashboard trajectory. |
-
-## 8. Project files
-
-- `scripts/start_sitl_demo.sh` — starts SITL with the extra MAVProxy UDP output.
-- `scripts/sitl_square_demo.py` — autonomous SITL-only flight script (British English console messages).
-- `README_SITL_DEMO.md` — this guide.
+| ArduPilot or build tools are missing | Set `ARDUPILOT_DIR` to the checkout root, initialise its submodules and follow the upstream prerequisites. |
+| MAVProxy is missing or fails its startup check | Put `mavproxy.py` on `PATH` or set `MAVPROXY_CMD`. Check the reported error in the interpreter used by MAVProxy. |
+| Map or graphical console fails to open | Install MAVProxy's GUI dependencies or use `--headless`. |
+| The Dashboard or script cannot import `pymavlink` | Activate the Dashboard environment and run `python -m pip install -e ".[mavlink]"` from the checkout. |
+| The Dashboard waits for an aircraft or the script times out waiting for a heartbeat | Run `output` in MAVProxy. Confirm `14550` for the Dashboard and `14551` for the script. Keep the applications on the same loopback interface and check for other programs using the ports. |
+| SITL will not arm or disarms before take-off | Check the pre-arm messages in MAVProxy and the simulator's readiness. Keep the arming checks enabled. |
+| The ground track is unavailable | Check that SITL publishes `GLOBAL_POSITION_INT` and that the Dashboard shows fresh navigation data. The flight script also requires `LOCAL_POSITION_NED`. |

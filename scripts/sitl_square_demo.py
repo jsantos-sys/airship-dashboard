@@ -3,7 +3,7 @@
 
 Start ArduCopter SITL using scripts/start_sitl_demo.sh; it configures
 UDP 14550 for the dashboard and UDP 14551 for this script.
-Run this script with pymavlink available.
+Install the project's MAVLink extra in the Dashboard environment.
 It sends flight commands; never connect it to a physical vehicle.
 """
 
@@ -13,7 +13,11 @@ import sys
 import time
 from dataclasses import dataclass
 
-from pymavlink import mavutil
+try:
+    from pymavlink import mavutil
+except ImportError as exc:
+    mavutil = None
+    mavlink_import_error = exc
 
 HOST = "127.0.0.1"
 PORT = 14551
@@ -190,7 +194,7 @@ class Flight:
     def land(self):
         if not self.state.armed:
             return
-        print("Landing at the current position (LAND mode; not AUTO RTL)...")
+        print("Landing at the current position in LAND mode…")
         self.change_mode("LAND")
         self.wait_for(lambda: not self.state.armed, 120, "landing and disarming")
         print("Landing complete. DISARMED.")
@@ -213,6 +217,11 @@ def main():
     args = parser.parse_args()
     if not args.execute:
         parser.error("For safety, use --execute only with SITL (never with a real aircraft)")
+    if mavutil is None:
+        parser.error(
+            'MAVLink support could not be loaded. From the Dashboard checkout, run '
+            f'python -m pip install -e ".[mavlink]" in this Python environment. ({mavlink_import_error})'
+        )
     flight = Flight()
     try:
         flight.connect()

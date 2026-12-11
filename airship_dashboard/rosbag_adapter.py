@@ -443,7 +443,8 @@ def load_rosbag_frames(
         from rosbags.typesys import Stores, get_typestore
     except ImportError as exc:
         raise RuntimeError(
-            "RosBag mode requires the open-source 'rosbags' package. Install requirements.txt first."
+            "RosBag mode requires the 'rosbags' package. From the Dashboard checkout, run "
+            "python -m pip install -e . in this Python environment."
         ) from exc
 
     bag_path = bag_dir.expanduser().resolve()

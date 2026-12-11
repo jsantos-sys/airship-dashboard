@@ -7,7 +7,7 @@ The dashboard is a read-only engineering companion to Mission Planner. It must n
 ## Data flow
 
 ```text
-RosBag2 / future live ROS 2 or MAVLink source
+Synthetic demo / ROS 2 RosBag / live MAVLink
                   |
              source adapter
                   |
@@ -19,7 +19,7 @@ RosBag2 / future live ROS 2 or MAVLink source
        |                      |
        +----------+-----------+
                   |
-           DashboardSession
+    Playback or live session
                   |
        FastAPI REST + WebSocket
                   |
@@ -28,7 +28,9 @@ RosBag2 / future live ROS 2 or MAVLink source
 
 ## Why a canonical schema
 
-The browser consumes one stable schema regardless of whether telemetry comes from RosBag playback or a future live source. This prevents UI code from being coupled to MAVROS message definitions and simplifies later integration with `rclpy`, MAVLink or a companion-computer service.
+The browser consumes one stable schema for synthetic playback, RosBag playback
+and live MAVLink. The source adapters handle MAVROS and MAVLink message formats.
+See [real-time integration](REAL_TIME_INTEGRATION.md) for the live data flow.
 
 ## Canonical reference frames
 

@@ -10,7 +10,13 @@ flight_data/test_001/
 
 The repository `.gitignore` excludes this directory's contents by default so raw flight data is not accidentally pushed to GitHub.
 
-Run:
+From the repository root with the Dashboard environment activated, run:
+
+```bash
+python -m airship_dashboard.main --source rosbag --bag-dir flight_data/test_001
+```
+
+On Windows PowerShell, you can also run:
 
 ```powershell
 .\scripts\run_rosbag.ps1 -BagDirectory ".\flight_data\test_001"

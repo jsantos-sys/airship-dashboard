@@ -133,7 +133,7 @@ except `frames_retained`, which describes the current epoch's bounded buffer.
 They do not estimate packets lost in transit or count sensor measurements from
 repeated publication of the same fresh observation.
 
-### Incremental alarms and acknowledgments
+### Incremental alarms and acknowledgements
 
 `thresholds.IncrementalIncidentEvaluator` shares `_severity()` and
 `_threshold_text()` with playback, using exactly the same configured rules and
@@ -146,7 +146,7 @@ publication ticks and observes expiry before accepting replacements. Expiration
 still precedes message priorities: a fresh alternative may confirm recovery;
 an expired alternative cannot. No background alarm task is created.
 
-There is one active incident per violated rule. Its ID and acknowledgment survive
+There is one active incident per violated rule. Its ID and acknowledgement survive
 severity changes, expiry and ordinary reconnection. Unlike playback's separate
 severity windows, a live warning escalating to critical stays the same incident.
 `incident.severity` is the latest confirmed severity; `peak_severity` and
@@ -154,7 +154,7 @@ severity windows, a live warning escalating to critical stays the same incident.
 an available, finite, valid normal reading. Zero is a reading; boolean safety
 rules require an actual boolean. Missing, invalid or expired values never mean
 recovery. They mark `data_state="unknown"`, clear `last_value`, and keep the
-incident open with its last confirmed severity and acknowledgment.
+incident open with its last confirmed severity and acknowledgement.
 
 `last_valid_s` is the last evaluation with an available value, not the original
 sensor timestamp; use snapshot validity for reception ages. `unknown_since_s`
@@ -163,7 +163,7 @@ does not prove continuous exceedance; `has_unknown_gap` records this distinction
 All these times are elapsed seconds within the record's `session_id` epoch.
 
 On confirmed reboot, previous active incidents are archived with
-`end_reason="session_reset"`, preserving acknowledgment. This is an interruption,
+`end_reason="session_reset"`, preserving acknowledgement. This is an interruption,
 not a recovery. A new violation in the new epoch gets a new ID. On disconnect,
 fatal error or explicit session closure, unresolved incidents remain open and
 unknown; these events cannot establish aircraft recovery.
@@ -301,7 +301,7 @@ during initial waiting. No new live exports are implemented.
 
 ### Live HTTP contract
 
-| Endpoint | MAVLink behavior |
+| Endpoint | MAVLink behaviour |
 |---|---|
 | `GET /api/health` | HTTP 200 diagnostics: overall `status`, service/publisher status, receiver status/counters, current MAVLink state/validity/analysis and client delivery counters. `waiting` can have a healthy service; degraded/disconnected telemetry gives `status=degraded`; failures give `status=error`. Outside a running lifespan the live service returns 503. |
 | `GET /api/config` | `capabilities.live=true`, `playback=false`, export capabilities false, configured UDP target and existing thresholds. |
@@ -310,7 +310,7 @@ during initial waiting. No new live exports are implemented.
 | `GET /api/route` | Newest retained trajectory points up to `limit`; adds `segment` so a future client can break lines across missing position or reconnection. |
 | `GET /api/session` | Current state/error, retained frame interval/sequences, window metrics and separate lifetime counters. `started_utc`/`ended_utc` describe the retained interval and may be null. |
 | `GET /api/incidents` | Existing flat incident fields plus live availability/epoch/ending metadata. |
-| `POST /api/incidents/{id}/acknowledge` | Local acknowledgment only, preserving the live incident's ID; unknown/evicted IDs give 404. |
+| `POST /api/incidents/{id}/acknowledge` | Local acknowledgement only, preserving the live incident's ID. Unknown or evicted IDs give 404. |
 | `GET /api/topics` | Empty list: live MAVLink has no RosBag topic inventory. |
 | `GET/POST /api/playback` | 409: playback operations do not apply to live telemetry. |
 | Existing CSV/JSON/PDF endpoints | 409 in live mode; unchanged in playback modes. |
@@ -342,7 +342,7 @@ trajectory. `frame` is a canonical `TelemetryFrame` after the first accepted
 HEARTBEAT; before it there are status-only envelopes. An initial current view is
 sent on subscription; further views continue at `mavlink_publish_hz`, including
 loss/error states. `playback` is always null. Incoming ping yields pong; other
-messages have no command dispatch or aircraft-control behavior.
+messages have no command dispatch or aircraft-control behaviour.
 
 Each live client has two pending envelopes and at most one in-flight send. New
 updates replace the oldest pending envelope on overflow and increment
@@ -359,7 +359,7 @@ of the configured receiver queue capacity.
 `LiveRuntime.capture()` returns a detached `RetainedLiveSnapshot` containing the
 current view, published history, segmented trajectory, receiver counters and
 service state. Its capture is synchronous with no awaits on the owning event
-loop, so an ingest, publication, acknowledgment or reboot cannot interleave its
+loop, so an ingest, publication, acknowledgement or reboot cannot interleave its
 parts. The view describes capture-time validity; its metrics describe the retained
 published frames, which may precede that view. The snapshot prepares future
 export work and is not a new export endpoint.
@@ -367,7 +367,7 @@ export work and is not a new export endpoint.
 Automated API tests drive HTTP, WebSocket and lifespan ASGI calls directly, using
 a simulated monotonic clock and decoded-envelope receiver, without `httpx`, UDP
 traffic or SITL. They cover waiting, canonical frames, loss/reconnection, errors,
-retention/acknowledgment, repeated shutdown, slow clients and demo/RosBag playback.
+retention/acknowledgement, repeated shutdown, slow clients and demo/RosBag playback.
 The receiver's real MAVLink v1/v2/CRC tests still require the optional `pymavlink`
 dependency and report explicit skips when unavailable. A manual SITL/browser
 validation remains separate from these automated backend tests.
@@ -375,7 +375,7 @@ validation remains separate from these automated backend tests.
 ## Browser live mode (Phase 2, step 6)
 
 `web/app.js` reads `/api/config` **before** requesting mode-specific endpoints.
-`capabilities.live === true` selects live behavior, regardless of the source name.
+`capabilities.live === true` selects live behaviour, regardless of the source name.
 Playback still loads `/api/latest`, playback state, topics, incidents and the
 recorded route as before. Live current instruments use the WebSocket's canonical
 view rather than treating the last historical `/api/latest` publication as fresh.
@@ -412,7 +412,7 @@ obsolete graphics when buffers reset. Unknown readings do not become zero lines.
 WebSocket live metadata replaces the incident collection and updates the retained
 window metrics and lifetime counters. Active alarms use `ended_s === null`,
 including those whose data became unknown. Unknown-data incidents remain visible
-and explicitly unresolved; severity changes/acknowledgments preserve the server
+and explicitly unresolved. Severity changes and acknowledgements preserve the server
 ID. Confirmed reboot interruptions are labelled separately from recovery.
 The Data & Export table exposes min/mean/max and valid sample counts for all
 existing metric series, with a retained-window interval distinct from lifetime
@@ -430,7 +430,7 @@ marker uses live coordinates. Each publication's optional `live.route` tail exte
 the drawn route immediately, with the server's segment/count/capacity; duplicate
 tails do not add points. HTTP supplies the full retained route to heal missed
 points, merging newer deltas if a response is delayed. Older backend envelopes
-without the optional route tail remain supported through HTTP synchronization.
+without the optional route tail remain supported through HTTP synchronisation.
 Live maps show no fabricated HOME/TARGET markers. Route projection caches are
 invalidated even when a rolling buffer keeps the same length. Client route
 capacity is 10,000 points; incident storage follows bounded server snapshots and
@@ -443,21 +443,9 @@ back/forward-cache restoration reloads to establish fresh state.
 
 ### Dependency-free browser tests
 
-Generate fixture JSON using the actual FastAPI routes and live runtime with a
-simulated receiver/clock (no sockets, SITL, httpx or new packages), then use an
-existing Node.js runtime:
-
-```sh
-.venv/bin/python tests/web_contract_fixture.py > /tmp/airship-web-contracts.json
-AIRSHIP_UI_CONTRACT_FIXTURE=/tmp/airship-web-contracts.json node --test tests/test_web.cjs
-```
-
-The same suite can run in the Node runtime bundled with this VSCodium Flatpak:
-
-```sh
-AIRSHIP_UI_CONTRACT_FIXTURE=/tmp/airship-web-contracts.json \
-ELECTRON_RUN_AS_NODE=1 /app/share/codium/com.vscodium.codium --test tests/test_web.cjs
-```
+Follow the [browser test commands in the README](../README.md#run-automated-tests)
+to generate fixture JSON using the FastAPI routes and live runtime. The fixture
+generator uses a simulated receiver and clock.
 
 These tests execute the real client JavaScript against generated API/WebSocket
 payloads with a small DOM, canvas and transport harness. They cover capabilities,

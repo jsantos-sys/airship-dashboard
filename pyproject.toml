@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "airship-telemetry-dashboard"
 version = "0.1.0"
-description = "Read-only AIRSHIP engineering telemetry dashboard for RosBag playback and future live UAV data."
+description = "Read-only AIRSHIP engineering telemetry dashboard for synthetic playback, ROS 2 RosBag recordings and live MAVLink monitoring."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
